@@ -1,0 +1,151 @@
+name: Sync upstream PS5SD releases
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+    inputs:
+      test_current:
+        description: Test the existing fork tip even with no new release
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: ps5sd-release-sync
+  cancel-in-progress: false
+env:
+  UPSTREAM: phoinixgrr/ps5lm_ha
+  FORK_BRANCH: main
+jobs:
+  prepare:
+    if: github.repository_id == '1498514799'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    outputs:
+      test: ${{ steps.prepare.outputs.test }}
+      publish: ${{ steps.prepare.outputs.publish }}
+      previous: ${{ steps.prepare.outputs.previous }}
+      candidate: ${{ steps.prepare.outputs.candidate }}
+    steps:
+      - name: Prepare the latest stable release
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_CURRENT: ${{ inputs.test_current || false }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq '.tag_name')
+          git check-ref-format "refs/tags/$tag"
+          printf 'Upstream release: %s\n' "$tag" >> "$GITHUB_STEP_SUMMARY"
+          git init -q candidate
+          cd candidate
+          git fetch --no-tags "https://github.com/$UPSTREAM.git" \
+            refs/heads/main:refs/remotes/upstream/main "refs/tags/$tag:refs/tags/$tag"
+          release=$(git rev-parse "refs/tags/$tag^{commit}")
+          if ! git merge-base --is-ancestor "$release" refs/remotes/upstream/main; then
+            echo 'The release tag is outside upstream main.' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          git fetch --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/heads/$FORK_BRANCH"
+          previous=$(git rev-parse FETCH_HEAD)
+          git switch -q -c tested-candidate "$previous"
+          publish=false
+          if git merge-base --is-ancestor "$release" "$previous"; then
+            echo 'The fork branch already contains this release.' >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$TEST_CURRENT" != true ]]; then
+              echo 'test=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            if ! git merge --no-ff --no-edit "$release"; then
+              {
+                echo 'Merge failed. Review the conflicting paths and the merge log.'
+                echo
+                git diff --name-only --diff-filter=U | sed 's/^/- /'
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            publish=true
+          fi
+          git diff --check "$previous" HEAD
+          git bundle create ../candidate.bundle refs/heads/tested-candidate
+          {
+            echo 'test=true'
+            printf 'publish=%s\n' "$publish"
+            printf 'previous=%s\n' "$previous"
+            printf 'candidate=%s\n' "$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Save the exact candidate
+        if: steps.prepare.outputs.test == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps5sd-candidate
+          path: candidate.bundle
+          retention-days: 7
+
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.test == 'true'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ps5sd-candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Verify the candidate and run all tests
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          git clone -q --branch tested-candidate candidate.bundle candidate
+          cd candidate
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          python -m pip install -r requirements_test.txt
+          python -m pytest -ra --tb=short
+      - name: Report test failure
+        if: failure()
+        run: echo 'The candidate was not published. See the failed step for dependency errors or failing test names.' >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: [prepare, test]
+    if: needs.prepare.outputs.publish == 'true' && needs.test.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ps5sd-candidate
+      - name: Push the tested merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ needs.prepare.outputs.previous }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          git clone -q --bare candidate.bundle candidate.git
+          cd candidate.git
+          tip=$(git rev-parse refs/heads/tested-candidate)
+          test "$tip" = "$CANDIDATE"
+          git merge-base --is-ancestor "$PREVIOUS" "$tip"
+          url="https://github.com/$GITHUB_REPOSITORY.git"
+          ref="refs/heads/$FORK_BRANCH"
+          current=$(git ls-remote --exit-code "$url" "$ref" | cut -f1)
+          if [[ "$current" != "$PREVIOUS" ]]; then
+            echo 'Fork branch moved while tests ran. The candidate was not published.' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push "$url" "refs/heads/tested-candidate:$ref"
+          test "$(git ls-remote --exit-code "$url" "$ref" | cut -f1)" = "$tip"
+          printf 'Published tested merge %s to %s.\n' "$tip" "$FORK_BRANCH" >> "$GITHUB_STEP_SUMMARY"
