@@ -1,5 +1,5 @@
 {
-  "name": "PS5LM",
+  "name": "PS5 AI controlled via Home Assistant",
   "homeassistant": "2025.1.0",
   "render_readme": true,
   "zip_release": true,

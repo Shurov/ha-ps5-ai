@@ -1,6 +1,7 @@
 """Constants for the PS5 Launcher integration."""
 
 DOMAIN = "ps5_launcher"
+DISPLAY_NAME = "PS5 AI controlled via Home Assistant"
 
 CONF_REGIST_KEY = "regist_key"
 CONF_MORNING = "morning"
@@ -10,6 +11,8 @@ CONF_READY_URL = "ready_url"
 CONF_EXPORTER_PORT = "exporter_port"
 CONF_CONSOLE_INTERVAL = "console_interval"
 CONF_API_URL = "api_url"
+CONF_PS5SD_API_KEY = "ps5sd_api_key"
+PS5SD_TITLE_ID = "PPSA99576"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_LLM_METRICS = "llm_metrics"
 CONF_CONSOLE_METRICS = "console_metrics"

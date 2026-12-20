@@ -130,7 +130,7 @@ def test_metrics_respect_switches_and_state(client, monkeypatch):
     client.console_metrics = False
     assert "cpu_temp" not in client.fetch_metrics(True, True)
     client.llm_metrics = False
-    assert client.fetch_metrics(True, True) == {}
+    assert client.fetch_metrics(True, True) == {"model": "Qwen3.5-9B-Q6_K"}
 
 
 # -- stopping the app --------------------------------------------------------------------------------------------------
@@ -756,3 +756,56 @@ def test_remote_play_login_does_not_report_a_refused_connection(monkeypatch):
     monkeypatch.setattr(ps5client, "_control_connect", lambda *a: (_FakeSocket(), "HTTP/1.1 403 Forbidden"))
     ps5client.remote_play_login("192.0.2.10", REGIST_KEY.encode(), bytes(16), 5, threading.Event(), signed_in)
     assert not signed_in.is_set()
+
+
+def test_console_power_uses_the_exporter_total_only(client, monkeypatch):
+    legacy = EXPORTER_METRICS + "\nps5_soc_power_raw_value 58000\n"
+    _serve(client, monkeypatch, {":9100/metrics": legacy})
+    assert "soc_power_w" not in client.fetch_metrics(True, False)
+    _serve(client, monkeypatch, {":9100/metrics": legacy + "ps5_power_watts 94.2\n"})
+    assert client.fetch_metrics(True, False)["soc_power_w"] == 94.2
+
+
+@pytest.mark.parametrize("resumes", [True, False])
+def test_ps5sd_resume_does_not_consult_ps5lm_fleet_settings(client, monkeypatch, resumes):
+    console = _Resting(client, monkeypatch, resumes=resumes)
+
+    def wrong_backend(*args, **kwargs):
+        pytest.fail("PS5SD resume read the PS5LM fleet settings")
+
+    monkeypatch.setattr(client, "fleet_worker", wrong_backend)
+    title = ps5client.PS5SD_TITLE_ID
+    client.start(title, "http://ps5:7860/ps5sd/v1/auth", progress=console.steps.append)
+    assert console.signed_in
+    assert console.launches == ([] if resumes else [title])
+    assert console.steps[-1] == "done"
+
+
+def test_off_checks_title_mounts_with_telemetry_disabled(client, monkeypatch):
+    client.console_metrics = False
+    _serve(client, monkeypatch, {":9100/metrics": PS5LM_RUNNING})
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "is_ready", lambda: False)
+    monkeypatch.setattr(client, "_http", lambda url: None)
+    monkeypatch.setattr(client, "websrv_up", lambda: True)
+    closed = []
+    monkeypatch.setattr(client, "_close_title", lambda name, running: closed.append(name))
+    client.stop_active_app("http://ps5:7860/ps5sd/v1/auth")
+    assert closed == ["PS5LM"]
+
+
+def test_switch_ignores_stale_sandbox_with_telemetry_disabled(client, monkeypatch):
+    client.console_metrics = False
+    pages, launches = {":9100/metrics": GAME_RUNNING}, []
+    _console(client, monkeypatch, pages)
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "websrv_up", lambda: True)
+    monkeypatch.setattr(ps5client, "remote_play_login", lambda *args: "HTTP/1.1 200 OK")
+
+    def launch(title):
+        launches.append(title)
+        pages[":9100/metrics"] = PS5LM_RUNNING
+
+    monkeypatch.setattr(client, "launch_once", launch)
+    client.start(ready_url="")
+    assert launches == [client.title_id]

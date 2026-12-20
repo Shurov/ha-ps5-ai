@@ -72,7 +72,7 @@ async def test_full_setup_prefills_defaults_and_creates_entry(flow):
 
     result = await flow.async_step_settings(SETTINGS)
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert result["title"] == "PS5LM (192.0.2.10)"
+    assert result["title"] == "PS5 AI controlled via Home Assistant (192.0.2.10)"
     data = result["data"]
     assert data[CONF_HOST] == "192.0.2.10" and data[CONF_REGIST_KEY] == REGIST_KEY
     assert data[CONF_API_URL] == "http://192.0.2.10:8081"  # trailing slash removed

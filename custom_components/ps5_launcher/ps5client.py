@@ -17,6 +17,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -35,6 +36,7 @@ try:  # newer cryptography moved the legacy CFB mode here
 except ImportError:  # pragma: no cover
     from cryptography.hazmat.primitives.ciphers.modes import CFB
 
+from .const import PS5SD_TITLE_ID
 from .metrics import first, parse_prometheus
 from .ps5_keys import KEYS_A, KEYS_B
 
@@ -436,6 +438,8 @@ class PS5Client:
                     out["soc_temp_max"] = max(temps)
                 if (v := first(m, "ps5_fan_duty_ratio")) is not None:
                     out["fan_pct"] = round(v * 100, 1)
+                if (v := first(m, "ps5_power_watts")) is not None and math.isfinite(v) and v >= 0:
+                    out["soc_power_w"] = v
                 if (v := first(m, "ps5_uptime_seconds")) is not None:
                     out["uptime_s"] = v
                 if app_running and (v := first(m, "ps5_process_resident_bytes", name="eboot.bin")) is not None:
@@ -479,13 +483,15 @@ class PS5Client:
                     total = out["prompt_tokens"] + out["prompt_cached"]
                     if total:
                         out["cache_hit_pct"] = round(100 * out["prompt_cached"] / total, 1)
+        if app_running and base:
             props = self._get_text(f"{base}/props")
             if props:
                 try:
                     data = json.loads(props)
                     out["model"] = os.path.basename(data["model_path"]).removesuffix(".gguf")
-                    out["context_size"] = data["default_generation_settings"]["n_ctx"]
-                except (ValueError, KeyError):
+                    if self.llm_metrics:
+                        out["context_size"] = data["default_generation_settings"]["n_ctx"]
+                except (ValueError, KeyError, TypeError):
                     pass
         return out
 
@@ -501,7 +507,7 @@ class PS5Client:
         except (OSError, ValueError):
             return None
 
-    def app_process_alive(self, title_id: str | None = None) -> bool | None:
+    def app_process_alive(self, title_id: str | None = None, *, title_only: bool = False) -> bool | None:
         """Whether the app itself runs, from the console exporter; None when that cannot be told.
 
         The sandbox alone is not proof: it outlives the app (after rest mode, or when another app was started from the
@@ -511,7 +517,8 @@ class PS5Client:
         dashboard and while the model was ready, absent while another game ran). When the exporter's filesystem collector
         did not report, the eboot.bin check is used as before. Every exporter read stalls a running model for seconds, so
         callers only ask while the model is not answering."""
-        if not self.console_metrics:
+        # Lifecycle actions can read title mounts even when regular telemetry is disabled.
+        if not (self.console_metrics or title_only):
             return None
         text = self._get_text(f"http://{self.host}:{self.exporter_port}/metrics")
         if not text:
@@ -520,13 +527,17 @@ class PS5Client:
         if first(m, "ps5_exporter_collector_success", collector="filesystems") == 1 and "ps5_filesystem_avail_bytes" in m:
             mount = f"/mnt/sandbox/download/{title_id or self.title_id}"
             return any(labels.get("mountpoint") == mount for labels, _ in m["ps5_filesystem_avail_bytes"])
-        if "ps5_process_instances" not in m:  # an exporter without process metrics
+        if title_only or "ps5_process_instances" not in m:
             return None
         return bool(first(m, "ps5_process_instances", name="eboot.bin"))
 
     def app_started(self, title_id: str | None = None) -> bool:
         """The sandbox exists and the process runs (or the exporter cannot tell, then the sandbox decides)."""
-        return bool(self.app_running(title_id)) and self.app_process_alive(title_id) is not False
+        if not self.app_running(title_id):
+            return False
+        if not self.console_metrics:
+            return self.app_process_alive(title_id, title_only=True) is not False
+        return self.app_process_alive(title_id) is not False
 
     # -- actions -----------------------------------------------------------------------------------------------
     def wake(self) -> None:
@@ -566,9 +577,34 @@ class PS5Client:
             raise PS5Error("websrv is not answering")
         if not self.app_started():
             return  # PS5LM is not running; what runs (a game) is not ours to close
+        self._close_title("PS5LM", self.app_started)
+
+    def stop_active_app(self, ps5sd_ready_url: str) -> None:
+        """Close a confirmed PS5LM or PS5SD title. An unrelated game must be left alone."""
+        if self.state() != "ready":
+            return
+
+        def ps5sd_ready() -> bool:
+            return self._http(ps5sd_ready_url) == 200
+
+        for title, name, ready in (
+            (PS5SD_TITLE_ID, "PS5SD", ps5sd_ready),
+            (self.title_id, "PS5LM", self.is_ready),
+        ):
+            def running(title: str = title, ready: Callable[[], bool] = ready) -> bool:
+                # A stale sandbox or the generic eboot.bin process isn't enough to close a foreground title.
+                return ready() or self.app_process_alive(title, title_only=True) is True
+
+            if running():
+                if not self.websrv_up():
+                    raise PS5Error("websrv is not answering")
+                self._close_title(name, running)
+                return
+
+    def _close_title(self, name: str, running: Callable[[], bool]) -> None:
         self._http(f"http://{self.host}:{self.web_port}/launch?titleId=", timeout=20)
-        if not self._wait(lambda: not self.app_started(), 30, step=1.0):
-            raise PS5Error("PS5LM did not stop")
+        if not self._wait(lambda: not running(), 30, step=1.0):
+            raise PS5Error(f"{name} did not stop")
 
     def launch_once(self, title_id: str | None = None) -> None:
         """Ask websrv to launch the title. Its HTTP status is meaningless (503 even on success)."""
@@ -592,7 +628,7 @@ class PS5Client:
 
         A fleet worker has no model API: it is ready when its RPC endpoint accepts a connection. `cancel` ends the wait
         at once, so a stop request does not have to sit out the timeout."""
-        if (fleet := self.fleet_worker(fresh=True)) is not None:
+        if title != PS5SD_TITLE_ID and (fleet := self.fleet_worker(fresh=True)) is not None:
             endpoint = parse_fleet_endpoint(fleet)
             if endpoint is None:
                 raise PS5Error(f"{FLEET_WORKER_FILE} has no valid ip:port on its first line, so the worker cannot start (delete it for a normal model server)")
@@ -637,22 +673,23 @@ class PS5Client:
         ready URL. Without a sign-in nothing is launched: the launch could not work, and it would close an app that the
         next start can still resume. A failed sign-in names the console's last answer (for example "Remote Play is in
         use"), which `sign_in_failures` collects."""
+        name = "PS5SD" if title == PS5SD_TITLE_ID else "PS5LM"
         say("resuming the app")
         end = time.monotonic() + RESUME_SIGN_IN
         while not signed_in.is_set():
             if cancel is not None and cancel.is_set():
-                raise PS5Interrupted("the start was cancelled while resuming PS5LM")
+                raise PS5Interrupted(f"the start was cancelled while resuming {name}")
             if time.monotonic() >= end:
                 last = sign_in_failures[-1] if sign_in_failures else ""
                 reason = f": {last}{IN_USE_HINT if 'in use' in last else ''}" if last else ""
-                raise PS5Error(f"the Remote Play sign-in did not succeed within {RESUME_SIGN_IN} s, so PS5LM was not resumed{reason}")
+                raise PS5Error(f"the Remote Play sign-in did not succeed within {RESUME_SIGN_IN} s, so {name} was not resumed{reason}")
             signed_in.wait(1.0)
-        if not ready or self.fleet_worker(fresh=True) is not None:
+        if not ready or (title != PS5SD_TITLE_ID and self.fleet_worker(fresh=True) is not None):
             return  # nothing to probe: the wait for the model or the worker decides
         if self._wait(lambda: self._http(ready) == 200, RESUME_SETTLE, step=2.0, stop=cancel):
             return
         if cancel is not None and cancel.is_set():
-            raise PS5Interrupted("the start was cancelled while resuming PS5LM")
+            raise PS5Interrupted(f"the start was cancelled while resuming {name}")
         say("launching the app")  # no answer: the sandbox outlived an app that has since closed
         self.launch_once(title)
         self._wait(lambda: self.app_started(title), LAUNCH_SETTLE, step=2.0)
@@ -668,7 +705,16 @@ class PS5Client:
         timings: dict[str, float] = {}
         t_start = time.monotonic()
 
-        if self.app_started(title):
+        already_started = self.app_started(title)
+        if already_started and ready and not self.console_metrics:
+            # With no usable exporter, a sandbox can survive a title change. An unconfirmed title
+            # goes through sign-in and the bounded resume probe before we consider relaunching it.
+            already_started = (
+                self._http(ready) == 200
+                or self.app_process_alive(title, title_only=True) is True
+                or (title != PS5SD_TITLE_ID and self.is_ready())
+            )
+        if already_started:
             say("app already running")
         else:
             if self.state() != "ready":
@@ -724,7 +770,8 @@ class PS5Client:
 
         if ready:
             # Counted from the moment the app really runs; a large model cold-started from rest mode needs a few minutes.
-            say("waiting for the fleet worker" if self.fleet_worker(fresh=True) is not None else "waiting for the ready URL")
+            fleet = title != PS5SD_TITLE_ID and self.fleet_worker(fresh=True) is not None
+            say("waiting for the fleet worker" if fleet else "waiting for the ready URL")
             self._wait_until_ready(ready, title, cancel)
             timings["ready"] = time.monotonic() - t_start
         timings["total"] = time.monotonic() - t_start
