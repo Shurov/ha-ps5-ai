@@ -4,6 +4,10 @@ on:
     - cron: '17 8 * * *'
   workflow_dispatch:
     inputs:
+      fork_revision:
+        description: "Fork revision to publish (leave blank for upstream sync)"
+        required: false
+        type: string
       test_current:
         description: Test the existing fork tip even with no new release
         type: boolean
@@ -27,12 +31,14 @@ jobs:
       publish: ${{ steps.prepare.outputs.publish }}
       previous: ${{ steps.prepare.outputs.previous }}
       candidate: ${{ steps.prepare.outputs.candidate }}
+      version: ${{ steps.prepare.outputs.version }}
     steps:
       - name: Prepare the latest stable release
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
           TEST_CURRENT: ${{ inputs.test_current || false }}
+          FORK_REVISION: ${{ inputs.fork_revision || '' }}
         run: |
           set -euo pipefail
           tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq '.tag_name')
@@ -50,26 +56,68 @@ jobs:
           git fetch --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/heads/$FORK_BRANCH"
           previous=$(git rev-parse FETCH_HEAD)
           git switch -q -c tested-candidate "$previous"
+          manifest=custom_components/ps5_launcher/manifest.json
+          current_version=$(python3 -c 'import json; print(json.load(open("custom_components/ps5_launcher/manifest.json"))["version"])')
+          [[ "$current_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo 'Manifest version must contain four numeric components.' | tee -a "$GITHUB_STEP_SUMMARY"; exit 1;
+          }
+          old_base=${current_version%.*}
+          revision=${current_version##*.}
+          new_base=${tag#v}
+          [[ "$new_base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo 'Upstream release must have a three-part numeric version.' | tee -a "$GITHUB_STEP_SUMMARY"; exit 1;
+          }
+          if [[ -n "$FORK_REVISION" ]]; then
+            [[ "$FORK_REVISION" =~ ^[1-9][0-9]*$ ]] && (( 10#$FORK_REVISION > 10#$revision )) || {
+              echo 'Fork revision must be a positive integer greater than the current revision.' | tee -a "$GITHUB_STEP_SUMMARY"; exit 1;
+            }
+            revision=$FORK_REVISION
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           publish=false
+          merging=false
           if git merge-base --is-ancestor "$release" "$previous"; then
             echo 'The fork branch already contains this release.' >> "$GITHUB_STEP_SUMMARY"
-            if [[ "$TEST_CURRENT" != true ]]; then
-              echo 'test=false' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
           else
-            git config user.name 'github-actions[bot]'
-            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            if ! git merge --no-ff --no-edit "$release"; then
-              {
-                echo 'Merge failed. Review the conflicting paths and the merge log.'
-                echo
-                git diff --name-only --diff-filter=U | sed 's/^/- /'
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 1
+            merging=true
+            if ! git merge --no-ff --no-commit "$release"; then
+              conflicts=$(git diff --name-only --diff-filter=U)
+              if [[ "$conflicts" != "$manifest" ]] || ! python3 scripts/resolve_manifest_merge.py "$manifest"; then
+                {
+                  echo 'Merge failed. Review the conflicting paths and the merge log.'
+                  git diff --name-only --diff-filter=U | sed 's/^/- /'
+                } >> "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
+              git add "$manifest"
             fi
             publish=true
           fi
+          if [[ "$merging" == true ]]; then
+            OLD_BASE="$old_base" NEW_BASE="$new_base" python3 -c 'import os; assert tuple(map(int, os.environ["NEW_BASE"].split("."))) >= tuple(map(int, os.environ["OLD_BASE"].split("."))), "Upstream version would downgrade the fork"'
+            version="${new_base}.${revision}"
+          else
+            version="${old_base}.${revision}"
+          fi
+          VERSION="$version" python3 -c 'import json, os; from pathlib import Path; p=Path("custom_components/ps5_launcher/manifest.json"); d=json.loads(p.read_text()); d["version"]=os.environ["VERSION"]; p.write_text(json.dumps(d, indent=2)+"\n")'
+          git add "$manifest"
+          if [[ "$merging" == true ]]; then
+            git commit -m "Merge upstream $tag and release v$version"
+          elif ! git diff --cached --quiet; then
+            git commit -m "Release v$version"
+            publish=true
+          fi
+          # A previous run may have pushed the candidate but failed to create the release.
+          if ! gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            publish=true
+          fi
+          if [[ "$publish" != true && "$TEST_CURRENT" != true ]]; then
+            echo 'No new release to publish.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'test=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
           git diff --check "$previous" HEAD
           git bundle create ../candidate.bundle refs/heads/tested-candidate
           {
@@ -129,6 +177,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS: ${{ needs.prepare.outputs.previous }}
           CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           git clone -q --bare candidate.bundle candidate.git
@@ -145,7 +194,22 @@ jobs:
           fi
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-            push "$url" "refs/heads/tested-candidate:$ref"
+          if [[ "$tip" != "$PREVIOUS" ]]; then
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+              push "$url" "refs/heads/tested-candidate:$ref"
+          fi
           test "$(git ls-remote --exit-code "$url" "$ref" | cut -f1)" = "$tip"
           printf 'Published tested merge %s to %s.\n' "$tip" "$FORK_BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          existing=$(git ls-remote "$url" "refs/tags/v$VERSION" "refs/tags/v$VERSION^{}")
+          if [[ -n "$existing" ]]; then
+            tag_tip=$(printf '%s\n' "$existing" | tail -1 | cut -f1)
+            if [[ "$tag_tip" != "$tip" ]]; then
+              echo 'Existing version tag points to another commit; refusing to overwrite it.' | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          fi
+          if ! gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$tip" \
+              --title "v$VERSION" --notes "Tested PS5 AI release based on upstream $UPSTREAM."
+          fi
+          printf 'Published release v%s.\n' "$VERSION" >> "$GITHUB_STEP_SUMMARY"

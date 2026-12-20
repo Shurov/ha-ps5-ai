@@ -7,6 +7,10 @@ This fork extends [phoinixgrr’s PS5LM integration](https://github.com/phoinixg
 - **Model**, **Status**, **Active model ready**, and **Job queue count** show the active app’s state. The original PS5LM switch and readiness entity remain available to existing automations.
 - [GitHub Actions](https://github.com/Shurov/ha-ps5-ai/actions/workflows/sync-ps5sd-releases.yml) checks stable upstream releases and only pushes a merge after the tests pass.
 
+**Home Assistant Marketplace (HACS):** Add `https://github.com/Shurov/ha-ps5-ai` as a custom repository, choose **Integration**, install **PS5 AI controlled via Home Assistant**, and restart Home Assistant. Updates are offered when a new fork release is published. Do not install the upstream and fork copies simultaneously: both use the `ps5_launcher` domain.
+
+Fork releases use `upstream-major.minor.patch.fork-revision`. Upstream updates retain the fork revision: `0.3.8.2` becomes `0.3.9.2`. To publish additional fork changes, run the sync workflow manually with a higher **Fork revision**. The workflow tests the exact candidate before publishing; conflicts or failing tests require manual intervention. Releases are checked daily.
+
 **Manual installation**. Download a source ZIP that includes PS5SD support and copy its `custom_components/ps5_launcher` folder into Home Assistant. For an existing installation, move the backup outside `custom_components`, replace the integration folder, and restart Home Assistant. Install PS5LM and PS5SD on the console to use app switching.
 
 See the [PS5SD section](#ps5sd) below for the optional API key and sensor details.
