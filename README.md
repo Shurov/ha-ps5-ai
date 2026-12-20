@@ -1,3 +1,18 @@
+# PS5 AI controlled via Home Assistant
+
+This fork extends [phoinixgrr’s PS5LM integration](https://github.com/phoinixgrr/ps5lm_ha) for a single PS5 used for both local text inference and image generation. [PS5LM](https://github.com/cobanov/PS5LM) serves language models. [PS5SD](https://github.com/Darkatek7/PS5SD) runs as a separate PS5 title and serves image models through its own web UI and API.
+
+- **App** selects **Off**, **PS5LM**, or **PS5SD**. Off closes the active AI title and leaves the console awake. The **Console** switch handles wake and rest mode.
+- **Model** follows the running title and selects either a PS5LM GGUF or a PS5SD checkpoint or preset.
+- **Model**, **Status**, **Active model ready**, and **Job queue count** show the active app’s state. The original PS5LM switch and readiness entity remain available to existing automations.
+- [GitHub Actions](https://github.com/Shurov/ha-ps5-ai/actions/workflows/sync-ps5sd-releases.yml) checks stable upstream releases and only pushes a merge after the tests pass.
+
+**Manual installation**. Download a source ZIP that includes PS5SD support and copy its `custom_components/ps5_launcher` folder into Home Assistant. For an existing installation, move the backup outside `custom_components`, replace the integration folder, and restart Home Assistant. Install PS5LM and PS5SD on the console to use app switching.
+
+See the [PS5SD section](#ps5sd) below for the optional API key and sensor details.
+
+## Upstream documentation
+
 [![Validate with HACS Action](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/hacs-validation.yml/badge.svg)](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/hacs-validation.yml)
 [![Validate with hassfest Action](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/hassfest-validation.yaml/badge.svg)](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/hassfest-validation.yaml)
 [![Tests](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/tests.yml/badge.svg)](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/tests.yml)
@@ -69,6 +84,32 @@ Manual: copy `custom_components/ps5_launcher/` to your `custom_components/` and 
 Everything except the host can be changed later under **Configure**.
 
 <img src="https://raw.githubusercontent.com/phoinixgrr/ps5lm_ha/main/images/settings.png" alt="Settings" width="440">
+
+## PS5SD
+
+Install [PS5SD](https://github.com/Darkatek7/PS5SD) as title PPSA99576 on the same console. The **App**
+dropdown uses the existing wake, sign-in and launch flow for either title. Choose **Off** to close the
+running AI title while leaving the console awake. The **Console** switch controls rest mode.
+Launching another title can end the current inference session. If the console switches apps from the
+controller, the dropdown updates on the next scan.
+
+The legacy **Server** switch is hidden by default for new installs. It remains available for existing
+PS5LM automations. On an existing installation, hide it in the entity's settings to use only the App
+dropdown on the device page.
+
+When PS5SD is running, the **Model** dropdown shows its installed checkpoints and complete presets.
+A model switch is confirmed when PS5SD reports the requested model as loaded. If PS5SD requires an API key,
+enter it in the integration options. PS5SD's web UI and API use port 7860.
+The start_app action uses that port for PS5SD readiness by default. A rejected API key pauses
+authenticated polling while HA continues checking whether PS5SD is running. Start and Off may read
+the exporter to confirm the title's live mount even with regular console metrics turned off.
+
+**Model**, **Status**, and **Active model ready** follow the running title. **Job queue count**
+shows only waiting work: deferred prompt requests in PS5LM (when LLM metrics are enabled), or
+queued asynchronous jobs in PS5SD. The sensor is unavailable when the active app does not expose a
+queue. The existing **Model ready**, **Queued requests**, and token metrics remain PS5LM-specific.
+With console metrics enabled, PS5SD can supplement shared temperature and fan measurements. SoC power
+requires the total-watts metric from ps5-exporter 0.3.0 or later.
 
 ## Entities
 
