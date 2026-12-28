@@ -75,7 +75,7 @@ The [PS5SD web UI and API](https://github.com/Darkatek7/PS5SD/blob/main/docs/API
 
 If PS5SD requires authentication, configure the API key in the integration options. A rejected or rate-limited key pauses authenticated library polling while HA continues checking the public auth endpoint. Check **Status** for errors. Launching PS5SD waits for its public `/ps5sd/v1/auth` endpoint to answer; that only confirms the service is responding, not that a model is loaded or the key was accepted. Wait for **Active model ready** before making inference requests.
 
-If titles are changed with the controller, the integration attempts to follow the external change on the next scan. During network/API outages or app transitions, the observed app/model may temporarily be inaccurate. Confirm which title is actually running before selecting a model or stopping it. With no detected image title, the Model selector uses the PS5LM list; selecting a text model can start PS5LM.
+If titles are changed with the controller, the integration attempts to follow the external change on the next scan. When the active title cannot be confirmed, the App selector reports an unknown state and model selection is unavailable until detection recovers. The Status sensor exposes `app_identity` and, when applicable, a stale `last_confirmed_app`. A title-specific exporter mount can identify a loading title when its API is unavailable; without it, detection may remain unknown until an API responds. The observed state can change between polls, so confirm the active title before stopping it.
 
 ## Entities
 

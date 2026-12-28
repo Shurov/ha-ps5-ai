@@ -7,6 +7,7 @@ import logging
 import math
 import threading
 import time
+from functools import partial
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
@@ -151,6 +152,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         ps5sd = None
         previous = self.data or {}
         image_jobs = None
+        identity = "unknown"
         if state == "ready":
             # Prefer the last confirmed title before probing the other. In particular this avoids sending
             # PS5LM probes and extra exporter reads during steady-state image generation.
@@ -163,10 +165,35 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
                     ps5sd = await self.hass.async_add_executor_job(self.ps5sd.library)
             if ps5sd is not None:
                 running, ready = False, None
+                identity = "running"
                 if ps5sd.authorized:
                     image_jobs = await self.hass.async_add_executor_job(self.ps5sd.job_counts)
-            elif running:
+            elif ready:
+                identity = "running"
+            else:
+                # Only title-specific mounts identify a loading title. A sandbox and a generic
+                # eboot.bin process can both belong to a different, currently running title.
+                image_mount = await self.hass.async_add_executor_job(
+                    partial(self.client.app_process_alive, PS5SD_TITLE_ID, title_only=True)
+                )
+                text_mount = await self.hass.async_add_executor_job(
+                    partial(self.client.app_process_alive, self.client.title_id, title_only=True)
+                )
+                if image_mount is True and text_mount is not True:
+                    identity = "running"
+                    running, ready = False, None
+                elif text_mount is True and image_mount is not True:
+                    identity = "running"
+                    running, ready = True, False
+                elif image_mount is False and text_mount is False:
+                    identity = "absent"
+                    running, ready = False, None
+                else:
+                    running, ready = None, None
+            if identity == "running" and running:
                 worker = await self.hass.async_add_executor_job(self.client.fleet_worker) is not None
+        elif state == "standby":
+            identity = "absent"
 
         # Respect the operator's console telemetry setting and the existing conservative exporter cadence.
         busy = bool(image_jobs and image_jobs[1]) if ps5sd is not None else bool(
@@ -196,7 +223,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         restarting_text = state == "ready" and ps5sd is None and (
             self.switching_to is not None or (self.pending == "app_on" and not self.launching_ps5sd)
         )
-        if ps5sd is not None or state != "ready":
+        if ps5sd is not None or state != "ready" or identity == "unknown":
             self._model_last = {}
             shown = {}
         else:
@@ -213,7 +240,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
                 model_family=ps5sd.family if loaded else None,
                 standby=ps5sd.standby, switching=ps5sd.switching, error=ps5sd.error,
             )
-        elif running:
+        elif identity == "running" and running:
             model_ready = bool(ready and not worker)
             queued = text_metrics.get("requests_queued")
             active = ActiveApp(
@@ -221,13 +248,19 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
                 loading_model=self.switching_to if not model_ready else None,
                 queue_count=int(queued) if model_ready and isinstance(queued, (int, float)) and math.isfinite(queued) and queued >= 0 else None,
             )
+        elif identity == "running":
+            active = ActiveApp("PS5SD", PS5SD_TITLE_ID)
         if active is not None:
             if active.model is not None:
                 metrics["model"] = active.model
             if active.queue_count is not None:
                 metrics["job_queue_count"] = active.queue_count
+        last_confirmed = active.name if active else previous.get("last_confirmed_app")
+        if identity == "absent":
+            last_confirmed = None
         return {"console": state or "off", "app_running": running, "app_ready": ready, "worker": worker,
-                "metrics": metrics, "ps5sd": ps5sd, "active_app": active}
+                "metrics": metrics, "ps5sd": ps5sd, "active_app": active, "app_identity": identity,
+                "last_confirmed_app": last_confirmed}
 
     # -- what the entities show -------------------------------------------------------------------------------------
     @property
@@ -245,6 +278,8 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             return "Rest mode"
         if console != "ready":
             return "Off or unreachable"
+        if data.get("app_identity") == "unknown":
+            return "Active app unknown"
         if active is not None and active.name == "PS5SD":
             if active.error:
                 return f"PS5SD: {active.error}"[:255]

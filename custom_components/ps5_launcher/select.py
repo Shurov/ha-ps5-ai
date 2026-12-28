@@ -34,6 +34,8 @@ class PS5AppSelect(PS5Entity, SelectEntity):
     def current_option(self) -> str | None:
         data = self.coordinator.data or {}
         active = data.get("active_app")
+        if data.get("app_identity") == "unknown":
+            return None
         return active.name if active is not None else "Off"
 
     async def async_select_option(self, option: str) -> None:
@@ -91,6 +93,14 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
         return (self.coordinator.data or {}).get("ps5sd")
 
     @property
+    def available(self) -> bool:
+        data = self.coordinator.data or {}
+        active = data.get("active_app")
+        image = data.get("ps5sd")
+        return bool(super().available and active and data.get("app_identity") != "unknown"
+                    and (active.name == "PS5LM" or (image and image.authorized and not image.switching)))
+
+    @property
     def options(self) -> list[str]:
         image = self._image_library
         models = list(image.models) if image is not None else self._model_list
@@ -115,9 +125,17 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         """Switch a model through the API of the active app."""
+        data = self.coordinator.data or {}
+        active = data.get("active_app")
+        if data.get("app_identity") == "unknown" or active is None:
+            raise HomeAssistantError("The active app is not confirmed; try again after it is detected")
         if (image := self._image_library) is None:
+            if active.name != "PS5LM":
+                raise HomeAssistantError("PS5SD model information is unavailable")
             await self._async_select_llm(option)
             return
+        if active.name != "PS5SD" or not image.authorized:
+            raise HomeAssistantError("PS5SD model information is unavailable or unauthorized")
         if image.switching:
             raise HomeAssistantError("PS5SD is already loading a model")
         if option not in image.models:

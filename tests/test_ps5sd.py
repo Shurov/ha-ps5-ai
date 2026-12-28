@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.ps5_launcher import ActiveApp, PS5Coordinator
 from custom_components.ps5_launcher.binary_sensor import PS5ActiveModelReady, PS5AppReady
@@ -143,6 +144,94 @@ async def test_coordinator_prefers_ps5sd_to_a_stale_ps5lm_sandbox():
     assert result["app_running"] is False
     assert result["app_ready"] is None
     client.fleet_worker.assert_not_called()
+
+
+async def test_identity_survives_timeouts_only_as_stale_and_recovers():
+    async def execute(func, *args):
+        return func(*args)
+
+    client = MagicMock()
+    client.state.return_value = "ready"
+    client.title_id = "PPSA99575"
+    client.console_metrics = False
+    client.fetch_metrics.return_value = {}
+    client.app_process_alive.return_value = None  # exporter unavailable
+    image = PS5SDLibrary({"FLUX": "flux"}, "flux")
+    image_client = MagicMock()
+    image_client.library.return_value = image
+    image_client.job_counts.return_value = (0, 0)
+    coordinator = SimpleNamespace(
+        hass=SimpleNamespace(async_add_executor_job=execute), client=client, ps5sd=image_client,
+        _app_state=AsyncMock(return_value=(True, False)), data=None, _console_last={}, _console_at=None,
+        console_interval=120, _model_last={}, pending=None, switching_to=None, failure=None, launching_ps5sd=False,
+    )
+
+    async def poll():
+        coordinator.data = await PS5Coordinator._async_update_data(coordinator)
+        return coordinator.data
+
+    assert (await poll())["active_app"].name == "PS5SD"
+    image_client.library.return_value = None
+    for _ in range(2):
+        data = await poll()
+        assert data["app_identity"] == "unknown"
+        assert data["active_app"] is None
+        assert data["last_confirmed_app"] == "PS5SD"
+        assert data["app_running"] is None
+        assert PS5Coordinator.status.fget(coordinator) == "Active app unknown"
+
+    selector = make_select([])
+    selector.coordinator.data = data
+    selector._model_list = ["Qwen"]
+    with pytest.raises(HomeAssistantError, match="not confirmed"):
+        await selector.async_select_option("Qwen")
+    selector.coordinator.client.upload_file.assert_not_called()
+    assert PS5AppSelect(selector.coordinator).current_option is None
+
+    image_client.library.return_value = image
+    assert (await poll())["active_app"].name == "PS5SD"
+    client.state.return_value = "standby"
+    data = await poll()
+    assert data["app_identity"] == "absent" and data["last_confirmed_app"] is None
+
+
+async def test_loading_title_mount_and_authorization_guard():
+    async def execute(func, *args):
+        return func(*args)
+
+    client = MagicMock()
+    client.state.return_value = "ready"
+    client.title_id = "PPSA99575"
+    client.console_metrics = False
+    client.fetch_metrics.return_value = {}
+    client.app_process_alive.side_effect = lambda title, **kwargs: title == PS5SD_TITLE_ID
+    image_client = MagicMock()
+    image_client.library.return_value = None
+    coordinator = SimpleNamespace(
+        hass=SimpleNamespace(async_add_executor_job=execute), client=client, ps5sd=image_client,
+        _app_state=AsyncMock(return_value=(True, False)), data=None, _console_last={}, _console_at=None,
+        console_interval=120, _model_last={}, pending=None, switching_to=None, launching_ps5sd=False,
+    )
+    data = await PS5Coordinator._async_update_data(coordinator)
+    assert data["active_app"].name == "PS5SD" and data["ps5sd"] is None
+    selector = make_select([])
+    selector.coordinator.data = data
+    with pytest.raises(HomeAssistantError, match="unavailable"):
+        await selector.async_select_option("Qwen")
+    data["ps5sd"] = PS5SDLibrary(error="Check API key", authorized=False)
+    with pytest.raises(HomeAssistantError, match="unauthorized"):
+        await selector.async_select_option("Qwen")
+    selector.coordinator.client.upload_file.assert_not_called()
+
+    # An external switch to a loading PS5LM is confirmed by its own mount.
+    client.app_process_alive.side_effect = lambda title, **kwargs: title == client.title_id
+    data = await PS5Coordinator._async_update_data(coordinator)
+    assert data["active_app"].name == "PS5LM"
+    assert data["app_running"] is True and data["app_ready"] is False
+    client.app_process_alive.return_value = False
+    client.app_process_alive.side_effect = None
+    data = await PS5Coordinator._async_update_data(coordinator)
+    assert data["active_app"] is None and data["app_identity"] == "absent"
 
 
 def test_ps5sd_launch_does_not_wait_for_a_configured_ps5lm_fleet_worker(monkeypatch):
