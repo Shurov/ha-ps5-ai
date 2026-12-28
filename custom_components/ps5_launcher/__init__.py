@@ -349,7 +349,9 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
                 self.failure = (str(err), time.monotonic())
                 raise HomeAssistantError(str(err)) from err
             else:
-                self.last_result = f"ok in {time.monotonic() - started:.0f} s"
+                self.last_result = (f"{result} in {time.monotonic() - started:.0f} s"
+                                    if name == "app_off" and isinstance(result, str)
+                                    else f"ok in {time.monotonic() - started:.0f} s")
                 return result
             finally:
                 self.pending, self.step = None, ""

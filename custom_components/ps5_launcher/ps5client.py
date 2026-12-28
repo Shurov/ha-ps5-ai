@@ -570,40 +570,63 @@ class PS5Client:
         if not self._wake_until_ready():
             raise PS5Error("the console did not wake within 120 s (is 'Enable turning on PS5 from network' on?)")
 
-    def stop_app(self) -> None:
-        """Close the running app. websrv kills the running app before it launches the requested title, so asking for an
-        empty title closes the app and then fails harmlessly (a made-up title id would show a 'not found' dialog)."""
+    def _stop_evidence(self, title: str, ready: Callable[[], bool]) -> bool | None:
+        """Title-specific mount, or a responding API when the exporter cannot identify the title."""
+        mounted = self.app_process_alive(title, title_only=True)
+        if mounted is not None:
+            return mounted
+        return True if ready() else None
+
+    def _stop_titles(self, titles: tuple[tuple[str, str, Callable[[], bool]], ...]) -> str:
+        state = self.state()
+        if state == "standby":
+            return "already stopped (console in rest mode)"
+        if state != "ready":
+            raise PS5Error("unable to verify the console state")
+        evidence = [(title, name, ready, self._stop_evidence(title, ready)) for title, name, ready in titles]
+        running = [(title, name, ready) for title, name, ready, present in evidence if present is True]
+        if len(running) > 1:
+            raise PS5Error("unable to verify the foreground AI title")
+        if not running:
+            if any(present is None for _, _, _, present in evidence):
+                raise PS5Error("unable to verify whether the AI title is running")
+            return "already stopped"
+        title, name, ready = running[0]
         if not self.websrv_up():
             raise PS5Error("websrv is not answering")
-        if not self.app_started():
-            return  # PS5LM is not running; what runs (a game) is not ours to close
-        self._close_title("PS5LM", self.app_started)
+        # websrv closes whichever title is foreground; recheck as close to the request as possible.
+        present = self._stop_evidence(title, ready)
+        if present is None:
+            raise PS5Error(f"unable to verify {name} before stopping")
+        if present is False:
+            return "already stopped"
+        self._close_title(name, lambda: self._stop_evidence(title, ready))
+        return f"stopped {name}"
 
-    def stop_active_app(self, ps5sd_ready_url: str) -> None:
-        """Close a confirmed PS5LM or PS5SD title. An unrelated game must be left alone."""
-        if self.state() != "ready":
-            return
+    def stop_app(self) -> str:
+        """Stop PS5LM only; never intentionally close another foreground title."""
+        return self._stop_titles(((self.title_id, "PS5LM", self.is_ready),))
 
-        def ps5sd_ready() -> bool:
-            return self._http(ps5sd_ready_url) == 200
-
-        for title, name, ready in (
-            (PS5SD_TITLE_ID, "PS5SD", ps5sd_ready),
+    def stop_active_app(self, ps5sd_ready_url: str) -> str:
+        """Stop the confirmed active AI title, leaving unrelated apps alone."""
+        return self._stop_titles((
+            (PS5SD_TITLE_ID, "PS5SD", lambda: self._http(ps5sd_ready_url) == 200),
             (self.title_id, "PS5LM", self.is_ready),
-        ):
-            def running(title: str = title, ready: Callable[[], bool] = ready) -> bool:
-                # A stale sandbox or the generic eboot.bin process isn't enough to close a foreground title.
-                return ready() or self.app_process_alive(title, title_only=True) is True
+        ))
 
-            if running():
-                if not self.websrv_up():
-                    raise PS5Error("websrv is not answering")
-                self._close_title(name, running)
-                return
-
-    def _close_title(self, name: str, running: Callable[[], bool]) -> None:
+    def _close_title(self, name: str, running: Callable[[], bool | None]) -> None:
+        # websrv's empty-title launch closes the foreground app and its response status is not meaningful.
         self._http(f"http://{self.host}:{self.web_port}/launch?titleId=", timeout=20)
-        if not self._wait(lambda: not running(), 30, step=1.0):
+        last: bool | None = None
+
+        def disappeared() -> bool:
+            nonlocal last
+            last = running()
+            return last is False
+
+        if not self._wait(disappeared, 30, step=1.0):
+            if last is None:
+                raise PS5Error(f"unable to verify {name} stopped")
             raise PS5Error(f"{name} did not stop")
 
     def launch_once(self, title_id: str | None = None) -> None:

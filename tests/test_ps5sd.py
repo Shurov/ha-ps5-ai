@@ -263,7 +263,9 @@ def test_stop_active_app_closes_only_a_running_ai_title(client, monkeypatch, tit
     ps5sd_url = PS5SDClient(client.host).ready_url
     monkeypatch.setattr(client, "state", lambda: "standby" if title == "standby" else "ready")
     monkeypatch.setattr(client, "is_ready", lambda: title == "PS5LM")
-    monkeypatch.setattr(client, "app_process_alive", MagicMock(return_value=None))
+    monkeypatch.setattr(client, "app_process_alive", lambda title_id, **kwargs: (
+        title == "PS5LM" if title_id == client.title_id else title == "PS5SD"
+    ))
     monkeypatch.setattr(client, "websrv_up", lambda: True)
     request = MagicMock(return_value=200 if title == "PS5SD" else None)
     close = MagicMock()
@@ -281,12 +283,12 @@ def test_stop_active_app_can_close_ps5sd_while_its_api_is_loading(client, monkey
     monkeypatch.setattr(client, "state", lambda: "ready")
     monkeypatch.setattr(client, "_http", lambda url: None)
     monkeypatch.setattr(client, "websrv_up", lambda: True)
-    mounted = MagicMock(return_value=True)
+    mounted = MagicMock(side_effect=lambda title_id, **kwargs: title_id == PS5SD_TITLE_ID)
     close = MagicMock()
     monkeypatch.setattr(client, "app_process_alive", mounted)
     monkeypatch.setattr(client, "_close_title", close)
     client.stop_active_app(ps5sd_url)
-    mounted.assert_called_once_with(PS5SD_TITLE_ID, title_only=True)
+    assert mounted.call_count == 3
     assert close.call_args.args[0] == "PS5SD"
 
 

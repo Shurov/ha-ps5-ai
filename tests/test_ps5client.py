@@ -135,9 +135,10 @@ def test_metrics_respect_switches_and_state(client, monkeypatch):
 
 # -- stopping the app --------------------------------------------------------------------------------------------------
 def test_stop_app_uses_empty_title(client, monkeypatch):
-    calls, running = [], iter([True, False])
+    calls, running = [], iter([True, True, False])
+    monkeypatch.setattr(client, "state", lambda: "ready")
     monkeypatch.setattr(client, "websrv_up", lambda: True)
-    monkeypatch.setattr(client, "app_running", lambda title_id=None: next(running, False))
+    monkeypatch.setattr(client, "app_process_alive", lambda *args, **kwargs: next(running, False))
     monkeypatch.setattr(client, "_http", lambda url, timeout=4.0: calls.append(url) or 503)
     client.stop_app()
     assert calls == ["http://192.0.2.10:8080/launch?titleId="]
@@ -186,17 +187,68 @@ def test_start_relaunches_over_a_stale_sandbox(client, monkeypatch):
 
 
 def test_stop_waits_for_the_process_not_the_sandbox(client, monkeypatch):
-    pages = {":9100/metrics": ALIVE}
-    monkeypatch.setattr(client, "_get_text", lambda url, timeout=3.0: next((v for k, v in pages.items() if url.endswith(k)), None))
+    running = {"value": True}
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "app_process_alive", lambda *args, **kwargs: running["value"])
     monkeypatch.setattr(client, "app_running", lambda title_id=None: True)  # the sandbox never goes away
     monkeypatch.setattr(client, "websrv_up", lambda: True)
-    monkeypatch.setattr(client, "_http", lambda url, timeout=4.0: pages.update({":9100/metrics": GONE}) or 503)
+    monkeypatch.setattr(client, "_http", lambda url, timeout=4.0: running.update(value=False) or 503)
     client.stop_app()  # returns once eboot.bin is gone
 
 def test_stop_app_needs_websrv(client, monkeypatch):
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "app_process_alive", lambda *args, **kwargs: True)
     monkeypatch.setattr(client, "websrv_up", lambda: False)
     with pytest.raises(PS5Error):
         client.stop_app()
+
+
+@pytest.mark.parametrize("active_stop", [False, True])
+def test_stop_unknown_exporter_and_api_fails_safely(client, monkeypatch, active_stop):
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "app_running", lambda *args: True)  # stale sandbox
+    monkeypatch.setattr(client, "app_process_alive", lambda *args, **kwargs: None)
+    monkeypatch.setattr(client, "is_ready", lambda: False)  # includes an API timeout
+    requests = []
+    monkeypatch.setattr(client, "_http", lambda url, timeout=4: requests.append(url) or None)
+    with pytest.raises(PS5Error, match="unable to verify"):
+        client.stop_active_app("http://ps5:7860/auth") if active_stop else client.stop_app()
+    assert not any("/launch?" in url for url in requests)
+
+
+def test_stop_rechecks_before_close(client, monkeypatch):
+    evidence = iter([True, False])
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "app_process_alive", lambda *args, **kwargs: next(evidence))
+    monkeypatch.setattr(client, "websrv_up", lambda: True)
+    monkeypatch.setattr(client, "_http", lambda *args, **kwargs: pytest.fail("must not close"))
+    assert client.stop_app() == "already stopped"
+
+
+def test_stop_cannot_confirm_disappearance_when_exporter_fails(client, monkeypatch):
+    evidence = iter([True, True, None])
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "app_process_alive", lambda *args, **kwargs: next(evidence, None))
+    monkeypatch.setattr(client, "is_ready", lambda: False)
+    monkeypatch.setattr(client, "websrv_up", lambda: True)
+    monkeypatch.setattr(client, "_http", lambda *args, **kwargs: None)
+    monkeypatch.setattr(client, "_wait", lambda test, *args, **kwargs: test())
+    with pytest.raises(PS5Error, match="unable to verify PS5LM stopped"):
+        client.stop_app()
+
+
+@pytest.mark.parametrize("state", [None, "unexpected"])
+def test_stop_unreachable_console_is_unknown(client, monkeypatch, state):
+    monkeypatch.setattr(client, "state", lambda: state)
+    with pytest.raises(PS5Error, match="unable to verify the console"):
+        client.stop_app()
+
+
+def test_legacy_stop_does_not_close_ps5sd(client, monkeypatch):
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "app_process_alive", lambda title, **kwargs: title == ps5client.PS5SD_TITLE_ID)
+    monkeypatch.setattr(client, "_http", lambda *args, **kwargs: pytest.fail("must not close PS5SD"))
+    assert client.stop_app() == "already stopped"
 
 
 def test_llama_base_from_health_url(client):
@@ -555,6 +607,7 @@ def test_no_filesystem_data_falls_back_to_eboot(client, monkeypatch):
 def test_stop_leaves_another_app_running(client, monkeypatch):
     calls = []
     _console(client, monkeypatch, {":9100/metrics": GAME_RUNNING})
+    monkeypatch.setattr(client, "state", lambda: "ready")
     monkeypatch.setattr(client, "websrv_up", lambda: True)
     monkeypatch.setattr(client, "_http", lambda url, timeout=4.0: calls.append(url) or 503)
     client.stop_app()

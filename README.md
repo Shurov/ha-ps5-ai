@@ -77,6 +77,8 @@ If PS5SD requires authentication, configure the API key in the integration optio
 
 If titles are changed with the controller, the integration attempts to follow the external change on the next scan. When the active title cannot be confirmed, the App selector reports an unknown state and model selection is unavailable until detection recovers. The Status sensor exposes `app_identity` and, when applicable, a stale `last_confirmed_app`. A title-specific exporter mount can identify a loading title when its API is unavailable; without it, detection may remain unknown until an API responds. The observed state can change between polls, so confirm the active title before stopping it.
 
+Stopping checks title-specific evidence again before asking websrv to close the foreground app, and verifies that the title disappears afterward. If the title or its disappearance cannot be verified, the operation reports an error. The legacy PS5LM stop service and switch only target PS5LM. In rest mode no foreground close is sent; a suspended title may resume when the console wakes. Websrv has no title-specific close command, so a controller or another client can still change the foreground app between the final check and the close request.
+
 ## Entities
 
 | Scope | Entity | Meaning |
