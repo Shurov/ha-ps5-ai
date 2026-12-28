@@ -1,143 +1,122 @@
 # PS5 AI controlled via Home Assistant
 
-This fork extends [phoinixgrr’s PS5LM integration](https://github.com/phoinixgrr/ps5lm_ha) for a single PS5 used for both local text inference and image generation. [PS5LM](https://github.com/cobanov/PS5LM) serves language models. [PS5SD](https://github.com/Darkatek7/PS5SD) runs as a separate PS5 title and serves image models through its own web UI and API.
+[![HACS validation](https://github.com/Shurov/ha-ps5-ai/actions/workflows/hacs-validation.yml/badge.svg)](https://github.com/Shurov/ha-ps5-ai/actions/workflows/hacs-validation.yml)
+[![Hassfest validation](https://github.com/Shurov/ha-ps5-ai/actions/workflows/hassfest-validation.yaml/badge.svg)](https://github.com/Shurov/ha-ps5-ai/actions/workflows/hassfest-validation.yaml)
+[![Tests](https://github.com/Shurov/ha-ps5-ai/actions/workflows/tests.yml/badge.svg)](https://github.com/Shurov/ha-ps5-ai/actions/workflows/tests.yml)
+[![Upstream sync](https://github.com/Shurov/ha-ps5-ai/actions/workflows/sync-ps5lm-upstream.yml/badge.svg)](https://github.com/Shurov/ha-ps5-ai/actions/workflows/sync-ps5lm-upstream.yml)
 
-- **App** selects **Off**, **PS5LM**, or **PS5SD**. Off closes the active AI title and leaves the console awake. The **Console** switch handles wake and rest mode.
-- **Model** follows the running title and selects either a PS5LM GGUF or a PS5SD checkpoint or preset.
-- **Model**, **Status**, **Active model ready**, and **Job queue count** show the active app’s state. The original PS5LM switch and readiness entity remain available to existing automations.
-- [GitHub Actions](https://github.com/Shurov/ha-ps5-ai/actions/workflows/sync-ps5sd-releases.yml) checks stable upstream releases and only pushes a merge after the tests pass.
+Run local text inference and image generation on a single PS5, on demand, from Home Assistant. This fork extends [phoinixgrr’s PS5LM integration](https://github.com/phoinixgrr/ps5lm_ha) with support for [PS5SD](https://github.com/Darkatek7/PS5SD), a separate image-generation title, alongside [PS5LM](https://github.com/cobanov/PS5LM), which runs llama.cpp on the GPU of a jailbroken PS5 and provides an OpenAI-compatible API.
 
-**Home Assistant Marketplace (HACS):** Add `https://github.com/Shurov/ha-ps5-ai` as a custom repository, choose **Integration**, install **PS5 AI controlled via Home Assistant**, and restart Home Assistant. Updates are offered when a new fork release is published. Do not install the upstream and fork copies simultaneously: both use the `ps5_launcher` domain.
+- Wake the console, sign in, launch an AI title, or send the console back to rest mode when it is no longer needed.
+- The **App** selector chooses PS5LM, PS5SD or Off. App Off closes the detected AI title without putting the console to sleep; the **Console** switch separately controls power state.
+- The **Model** selector follows the detected active app and selects a PS5LM GGUF model or PS5SD checkpoint/preset.
+- Shared model, readiness, queue and hardware sensors expose the active application's status; legacy PS5LM entities remain available.
+- Everything runs on the local network with no extra Python package requirements for the integration. Inference still goes through PS5LM or PS5SD's own APIs: this integration manages the console and models; it is not itself a conversation agent or image generation engine.
 
-Fork releases use `upstream-major.minor.patch.fork-revision`. Upstream updates retain the fork revision: `0.3.8.2` becomes `0.3.9.2`. To publish additional fork changes, run the sync workflow manually with a higher **Fork revision**. The workflow tests the exact candidate before publishing; conflicts or failing tests require manual intervention. Releases are checked daily.
-
-**Manual installation**. Download a source ZIP that includes PS5SD support and copy its `custom_components/ps5_launcher` folder into Home Assistant. For an existing installation, move the backup outside `custom_components`, replace the integration folder, and restart Home Assistant. Install PS5LM and PS5SD on the console to use app switching.
-
-See the [PS5SD section](#ps5sd) below for the optional API key and sensor details.
-
-## Upstream documentation
-
-[![Validate with HACS Action](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/hacs-validation.yml/badge.svg)](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/hacs-validation.yml)
-[![Validate with hassfest Action](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/hassfest-validation.yaml/badge.svg)](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/hassfest-validation.yaml)
-[![Tests](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/tests.yml/badge.svg)](https://github.com/phoinixgrr/ps5lm_ha/actions/workflows/tests.yml)
-
-<h1><img src="https://raw.githubusercontent.com/phoinixgrr/ps5lm_ha/main/images/logo.png" alt="PS5LM for Home Assistant" width="520"></h1>
-
-On-demand local LLM inference on a PS5.
-
-[PS5LM](https://github.com/cobanov/PS5LM) runs llama.cpp on the GPU of a jailbroken PS5 and serves an OpenAI-compatible API (about 45 tok/s on Qwen 3.5 9B Q6_K). Keeping a console on all day for that wastes power and makes noise. This integration starts it when you need it and sends it back to rest mode when you are done.
-
-![Device page](images/device.png)
-
-<img src="https://raw.githubusercontent.com/phoinixgrr/ps5lm_ha/main/images/model-select.png" alt="Model dropdown" width="520">
-
-## What it does
-
-- Wakes the PS5 from rest mode, signs the user in, starts PS5LM and waits until the model is loaded (about 2 minutes)
-- Stops PS5LM, or puts the whole console back to rest mode
-- Switches the loaded model: the dropdown lists the models on the console and restarts PS5LM with the one you pick
-- Exposes PS5LM and console metrics as sensors
-- Everything is a switch or a service, so automations can do it
-
-## How it works
-
-1. Wake packet over the Remote Play discovery port (UDP 9302)
-2. A Remote Play control connection signs the user in. A console woken from rest mode sits at the "press the PS button" screen and cannot launch apps until someone is signed in.
-3. [ps5-payload-websrv](https://github.com/ps5-payload-dev/websrv) (loaded via Payload Manager) launches PS5LM
-4. PS5LM's `/health` is polled until the model answers
-5. Rest mode is sent as a Remote Play control message
-
-A model switch writes PS5LM's `app-args.txt` through the console's web [file manager](https://github.com/owendswang/ps5-web-file-manager) (port 8888, loaded via Payload Manager) and restarts the app, because a model cannot be swapped in place. A tuned command line per model can be kept as `/data/PS5LM/profiles/<model>.args` and is then used as it is; otherwise the current one is reused with the new model and a smaller context.
-
-No cloud and no extra Python packages. The Remote Play part is a small Python re-implementation of what [chiaki-ng](https://github.com/streetpea/chiaki-ng) does; chiaki-ng is only needed once, to register the console.
+One PS5 runs one AI title at a time. Switching titles, stopping an app or entering rest mode can interrupt outstanding work, including work started outside Home Assistant. Check the console and workload before automating these operations.
 
 ## Requirements
 
-- A jailbroken PS5 with [Payload Manager](https://github.com/itsPLK/ps5-payload-manager) installed
-- PS5LM application installed on the console
-- [ps5-payload-websrv](https://github.com/ps5-payload-dev/websrv) payload loaded via Payload Manager (port 8080)
-- [ps5-payload-filemanager](https://github.com/owendswang/ps5-web-file-manager) payload loaded via Payload Manager (port 8888)
-- The console registered for Remote Play in chiaki-ng
-- On the PS5: **Enable Turning On PS5 from Network** (Settings > System > Power Saving > Features Available in Rest Mode) and **Log In to PS5 Automatically** (Settings > Users and Accounts > Login Settings)
+- Home Assistant 2025.1.0 or later.
+- A jailbroken PS5 with [Payload Manager](https://github.com/itsPLK/ps5-payload-manager) installed and the [ps5-payload-websrv](https://github.com/ps5-payload-dev/websrv) payload loaded (port 8080 by default).
+- PS5LM (title `PPSA99575`, or `PPSA99581` for PS5LM Plus) and/or PS5SD (title `PPSA99576`) installed, with the models you want to use installed on the console. Both titles are needed to switch between them.
+- [PS5 web file manager](https://github.com/owendswang/ps5-web-file-manager) payload loaded (port 8888), required for changing PS5LM models via `app-args.txt`.
+- [ps5-exporter](https://github.com/Marice/ps5-exporter) for console metrics and additional evidence of which title is running. SoC power reporting requires exporter 0.3.0 or later.
+- Register the console for Remote Play using [chiaki-ng](https://github.com/streetpea/chiaki-ng). On the PS5, enable **Turning On PS5 from Network** (Settings > System > Power Saving > Features Available in Rest Mode) and **Log In to PS5 Automatically** (Settings > Users and Accounts > Login Settings).
+- Home Assistant must be able to reach the console over the local network, including Remote Play discovery/control and the required app/payload ports.
 
-## Installation
+Keep the console on a trusted network. websrv and PS5LM do not authenticate API requests; do not expose them to the Internet. PS5SD supports an optional API key, but its API is accessed by HTTP and should also remain on the trusted network. Do not share Remote Play keys or PS5SD API keys in logs or issue reports.
 
-HACS: add `https://github.com/phoinixgrr/ps5lm_ha` as a custom repository (category Integration), install **PS5LM**, restart.
+## Installation and upgrades
 
-Manual: copy `custom_components/ps5_launcher/` to your `custom_components/` and restart.
+### HACS / Home Assistant Marketplace
+
+1. Add `https://github.com/Shurov/ha-ps5-ai` as a custom repository, category **Integration**.
+2. Install **PS5 AI controlled via Home Assistant** and restart Home Assistant.
+3. Updates are offered when a new fork release is published. See [releases](https://github.com/Shurov/ha-ps5-ai/releases).
+
+### Manual installation
+
+Download the source ZIP of a [fork release](https://github.com/Shurov/ha-ps5-ai/releases) with PS5SD support (starting with `v0.3.8.1`). Copy `custom_components/ps5_launcher/` to the `custom_components/` directory in the Home Assistant configuration folder and restart Home Assistant. For manual upgrades, back up the old folder outside `custom_components/` before replacing it.
+
+The upstream integration and this fork both use the same `ps5_launcher` domain. Do not install them simultaneously. If you already use upstream PS5LM, back up your Home Assistant configuration, switch to this fork instead of installing a second copy, and review existing automations after the upgrade. The original entity unique IDs remain stable, though your registered entity IDs/names may differ from a new install.
 
 ## Configuration
 
-1. Get the Remote Play keys from chiaki-ng: `python3 tools/chiaki_keys.py`
-2. **Settings > Devices & Services > Add Integration > PS5LM**: enter the PS5 host and the two keys
+1. Get your Remote Play keys from chiaki-ng with `python3 tools/chiaki_keys.py` (in the source checkout).
+2. With the PS5 awake or in rest mode, go to **Settings > Devices & services > Add integration > PS5 AI controlled via Home Assistant**. Enter the PS5 hostname or IP address and the Remote Play regist and morning keys.
+3. The second settings screen is prefilled with defaults. Change them only if your setup differs:
 
-   <img src="https://raw.githubusercontent.com/phoinixgrr/ps5lm_ha/main/images/setup.png" alt="Setup" width="440">
-
-3. The second screen has defaults for everything; change them only if your setup differs
-
-| Option | Default |
+| Option | Default / purpose |
 |---|---|
 | PS5LM title ID | `PPSA99575` (`PPSA99581` for PS5LM Plus) |
 | PS5LM API URL | `http://<host>:8081` |
+| PS5SD API key | Empty; supply a key if authentication is enabled in PS5SD |
 | websrv port | `8080` |
 | ps5-exporter port | `9100` |
 | Update interval | `30 s` |
 | Console metrics interval | `120 s` |
-| Model server / console metrics | on |
+| Read model server metrics | On; PS5LM speed, request and token metrics |
+| Read console metrics | On; console temperature, fan, power, memory and storage where available |
 
-Everything except the host can be changed later under **Configure**.
+Everything except the console hostname/address can be changed later under **Configure**. PS5SD's API URL is derived from the console host and fixed to port 7860; the PS5SD title ID is fixed to `PPSA99576`.
 
-<img src="https://raw.githubusercontent.com/phoinixgrr/ps5lm_ha/main/images/settings.png" alt="Settings" width="440">
+## How app and model control works
 
-## PS5SD
+The shared console launcher sends a wake packet over Remote Play discovery (UDP 9302), then signs a user in over a Remote Play control connection so websrv can launch the requested title. The Remote Play code derives from chiaki-ng; the regular HA operations do not require chiaki-ng to be running. Rest mode uses a Remote Play control message.
 
-Install [PS5SD](https://github.com/Darkatek7/PS5SD) as title PPSA99576 on the same console. The **App**
-dropdown uses the existing wake, sign-in and launch flow for either title. Choose **Off** to close the
-running AI title while leaving the console awake. The **Console** switch controls rest mode.
-Launching another title can end the current inference session. If the console switches apps from the
-controller, the dropdown updates on the next scan.
+### PS5LM
 
-The legacy **Server** switch is hidden by default for new installs. It remains available for existing
-PS5LM automations. On an existing installation, hide it in the entity's settings to use only the App
-dropdown on the device page.
+PS5LM's `/health` endpoint indicates model readiness. Selecting a model writes its arguments to `app-args.txt` via the web file manager and restarts the app, because a model cannot be swapped in place. A tuned command line per model can be saved as `/data/PS5LM/profiles/<model>.args`; otherwise the existing arguments are reused with the new model and a smaller context. Cold model loading can take several minutes.
 
-When PS5SD is running, the **Model** dropdown shows its installed checkpoints and complete presets.
-A model switch is confirmed when PS5SD reports the requested model as loaded. If PS5SD requires an API key,
-enter it in the integration options. PS5SD's web UI and API use port 7860.
-The start_app action uses that port for PS5SD readiness by default. A rejected API key pauses
-authenticated polling while HA continues checking whether PS5SD is running. Start and Off may read
-the exporter to confirm the title's live mount even with regular console metrics turned off.
+### PS5SD
 
-**Model**, **Status**, and **Active model ready** follow the running title. **Job queue count**
-shows only waiting work: deferred prompt requests in PS5LM (when LLM metrics are enabled), or
-queued asynchronous jobs in PS5SD. The sensor is unavailable when the active app does not expose a
-queue. The existing **Model ready**, **Queued requests**, and token metrics remain PS5LM-specific.
-With console metrics enabled, PS5SD can supplement shared temperature and fan measurements. SoC power
-requires the total-watts metric from ps5-exporter 0.3.0 or later.
+The [PS5SD web UI and API](https://github.com/Darkatek7/PS5SD/blob/main/docs/API.md) use port 7860. Select **PS5SD** with the App entity; the Model selector then lists loadable installed checkpoints and complete presets. Incomplete presets, component files and unsupported formats are normally excluded. A PS5SD model switch uses its own API and waits for confirmation that the requested model loaded rather than restarting the title through websrv.
+
+If PS5SD requires authentication, configure the API key in the integration options. A rejected or rate-limited key pauses authenticated library polling while HA continues checking the public auth endpoint. Check **Status** for errors. Launching PS5SD waits for its public `/ps5sd/v1/auth` endpoint to answer; that only confirms the service is responding, not that a model is loaded or the key was accepted. Wait for **Active model ready** before making inference requests.
+
+If titles are changed with the controller, the integration attempts to follow the external change on the next scan. During network/API outages or app transitions, the observed app/model may temporarily be inaccurate. Confirm which title is actually running before selecting a model or stopping it. With no detected image title, the Model selector uses the PS5LM list; selecting a text model can start PS5LM.
 
 ## Entities
 
-| Entity | |
+| Scope | Entity | Meaning |
+|---|---|---|
+| Console | **Console** switch | On when awake; turn off for rest mode |
+| Active app | **App** select | `Off`, `PS5LM`, `PS5SD`; Off requests closure of a detected AI title |
+| Active app | **Model** select | Available models and the currently loaded model when reported |
+| Active app | **Model** sensor | Name of the active loaded model |
+| Active app | **Status** sensor | Console/app/model progress and failures; attributes include `active_app`, `active_title_id`, `loading_model`, `model_family`, `fan_mode` and `last_result` |
+| Active app | **Active model ready** binary sensor | Active app has a usable model; off for PS5SD standby/auth failures and PS5LM fleet workers |
+| Active app | **Job queue count** sensor | Waiting work: deferred prompt requests in PS5LM (if model metrics enabled), queued asynchronous jobs in PS5SD |
+| PS5LM only | **Server** switch | Legacy start/stop PS5LM, leaving the console awake; hidden by default for new installs |
+| PS5LM only | **Model ready** binary sensor | PS5LM model health; off for a fleet worker |
+| PS5LM only | Model metrics | Context size, generation/prompt speed, active/queued requests, token counters, cache hit rate |
+| Console | Hardware metrics | CPU and hottest SoC temperature, fan duty cycle (Fan speed), SoC power, PS5LM memory, uptime, internal and USB free space where reported |
+
+The legacy Server switch and Model ready binary sensor remain available for older PS5LM automations; do not use them to control PS5SD. Hide the Server switch in its entity settings if you prefer the unified App selector.
+
+Job queue count does not include work already running. A count of zero does **not** prove the console is idle; in particular, synchronous PS5SD requests are not listed in its asynchronous job queue. If an app does not expose a queue or telemetry is unavailable, the sensor is unavailable (not zero).
+
+Console metrics are polled at the configured interval; when enabled, PS5SD can supplement temperature and fan readings. Start and Off may read the exporter to confirm title mounts even when regular console telemetry is disabled. SoC power is the exporter’s total-watts metric (SoC and memory, not wall power). Some metric fields can be unavailable or retain a previous reading until the next applicable scan.
+
+## Actions for automations
+
+The integration registers these actions under `ps5_launcher`. If more than one PS5 is configured, pass `config_entry_id` to choose a console.
+
+| Action | Behavior |
 |---|---|
-| **Console** switch | on = awake, off = rest mode |
-| **Server** switch | on = start PS5LM (wakes the console if needed), off = stop PS5LM |
-| **Status** | Rest mode, Waking the console, Signing in, Starting PS5LM, Loading the model, Model ready, Starting the fleet worker, Fleet worker ready, ... |
-| **Model ready** | PS5LM answers its health check. Always off for a [fleet worker](#fleet-worker-mode), which has no model API |
-| **Model** select | the models on the console; picking one restarts PS5LM with it (about 2 minutes) |
-| Model metrics | model, context size, generation and prompt speed, active and queued requests, token counters, prompt cache hit rate |
-| Console metrics | CPU and SoC temperature, fan speed, PS5LM memory, uptime, free space |
+| `ps5_launcher.wake` | Wake the console. `wait: true` waits until awake; defaults to false. |
+| `ps5_launcher.standby` | Put the console into rest mode, interrupting a running title. |
+| `ps5_launcher.start_app` | Wake, sign in and launch. Optional `title_id` (defaults to configured PS5LM), `ready_url` (see below), `wait` (defaults to false). |
+| `ps5_launcher.stop_app` | Legacy action for stopping PS5LM. Use the App selector's `Off` option for the detected active AI app. |
 
-<img src="https://raw.githubusercontent.com/phoinixgrr/ps5lm_ha/main/images/diagnostics.png" alt="Metrics and diagnostics" width="420">
-
-Services: `ps5_launcher.wake`, `ps5_launcher.standby`, `ps5_launcher.start_app`, `ps5_launcher.stop_app`.
-
-## Automations
-
-Entity IDs below are for a console added as `ps5.home`; check yours on the device page. Replace `notify.notify` and the conversation agent with your own.
+When `start_app` is called with `wait: true`, it waits for the launch sequence and the readiness URL (or RPC endpoint for a PS5LM fleet worker). PS5LM normally uses its `/health` route. PS5SD defaults to port 7860's public `/ps5sd/v1/auth` route, as described above; use the Active model ready sensor to check the model afterward. A custom readiness URL overrides the default.
 
 ### Ready on demand
 
-A script other automations can call: starts PS5LM if needed and returns once the model answers (fails after 5 minutes).
+Replace all example entity IDs, the `notify` service and conversation agent with your own. The examples below assume the corresponding app is intended for use and no other work or game needs to be preserved. The integration does not arbitrate requests from independent clients for you.
+
+These scripts start either title, then wait for the corresponding model readiness. They time out if the model is not ready. The PS5LM script assumes a regular model server (not a fleet worker), and the PS5SD script assumes a default model is configured in PS5SD. For a different model, select it using the Model entity after the expected title and its model list have been detected.
 
 ```yaml
 script:
@@ -145,17 +124,32 @@ script:
     alias: PS5LM ready
     mode: queued
     sequence:
-      - action: switch.turn_on
-        target:
-          entity_id: switch.ps5lm_ps5_home_server
-      - wait_template: "{{ is_state('binary_sensor.ps5lm_ps5_home_model_ready', 'on') }}"
-        timeout: "00:05:00"
+      - action: ps5_launcher.start_app
+        data:
+          wait: true
+      - wait_template: >-
+          {{ is_state('select.ps5_ai_app', 'PS5LM')
+             and is_state('binary_sensor.ps5_ai_active_model_ready', 'on') }}
+        timeout: "00:07:00"
+        continue_on_timeout: false
+  ps5sd_ready:
+    alias: PS5SD ready
+    mode: queued
+    sequence:
+      - action: ps5_launcher.start_app
+        data:
+          title_id: PPSA99576
+          wait: true
+      - wait_template: >-
+          {{ is_state('select.ps5_ai_app', 'PS5SD')
+             and is_state('binary_sensor.ps5_ai_active_model_ready', 'on') }}
+        timeout: "00:07:00"
         continue_on_timeout: false
 ```
 
-### Ask the model, then sleep again
+### Ask the local model, then optionally sleep again
 
-Wakes the console, asks the local model, sends the answer, and puts the console back to rest mode only if it was asleep before.
+For a dedicated AI workload where the automation is the only client, this example wakes PS5LM, asks a separately configured HA conversation agent using its API, and then requests rest mode if the console was initially asleep and PS5LM is still detected. Do not use the final rest-mode step if independent clients or people might have started work in the meantime.
 
 ```yaml
 - alias: PS5LM morning briefing
@@ -164,7 +158,7 @@ Wakes the console, asks the local model, sends the answer, and puts the console 
       at: "07:30:00"
   actions:
     - variables:
-        was_asleep: "{{ is_state('switch.ps5lm_ps5_home_console', 'off') }}"
+        was_asleep: "{{ state_attr('sensor.ps5_ai_status', 'console') == 'standby' }}"
     - action: script.ps5lm_ready
     - action: conversation.process
       data:
@@ -175,16 +169,30 @@ Wakes the console, asks the local model, sends the answer, and puts the console 
       data:
         title: Good morning
         message: "{{ answer.response.speech.plain.speech }}"
-    - if: "{{ was_asleep }}"
+    - if:
+        - condition: template
+          value_template: "{{ was_asleep }}"
+        - condition: state
+          entity_id: select.ps5_ai_app
+          state: PS5LM
+        - condition: state
+          entity_id: binary_sensor.ps5_ai_active_model_ready
+          state: "on"
+        - condition: numeric_state
+          entity_id: sensor.ps5_ai_active_requests
+          below: 1
+        - condition: numeric_state
+          entity_id: sensor.ps5_ai_queued_requests
+          below: 1
       then:
-        - action: switch.turn_off
-          target:
-            entity_id: switch.ps5lm_ps5_home_console
+        - action: ps5_launcher.standby
 ```
 
-### Rest mode when idle
+### Rest mode when PS5LM is idle
 
-Two hours after the last generated token, counting every client (Assist, opencode, the web chat).
+This polling-based example requests rest mode after two hours without a new generated token, if both PS5LM request counts are known and zero. It checks every ten minutes rather than waiting with `for:`, because a Home Assistant restart cancels a `for:` wait and an idle model never changes its token counter again.
+
+Use only for a dedicated PS5LM workload, with model metrics enabled. It deliberately does not attempt to infer PS5SD idleness from its job queue. The observations are not atomic with the shutdown action, so this still cannot guarantee another client has not started new work.
 
 ```yaml
 - alias: PS5LM idle to rest mode
@@ -193,116 +201,100 @@ Two hours after the last generated token, counting every client (Assist, opencod
       minutes: "/10"
   conditions:
     - condition: state
-      entity_id: binary_sensor.ps5lm_ps5_home_model_ready
+      entity_id: select.ps5_ai_app
+      state: PS5LM
+    - condition: state
+      entity_id: binary_sensor.ps5_ai_model_ready
       state: "on"
     - condition: numeric_state
-      entity_id: sensor.ps5lm_ps5_home_active_requests
+      entity_id: sensor.ps5_ai_active_requests
+      below: 1
+    - condition: numeric_state
+      entity_id: sensor.ps5_ai_queued_requests
       below: 1
     - condition: template
-      value_template: >
-        {{ now() - states.sensor.ps5lm_ps5_home_tokens_generated.last_changed > timedelta(hours=2)
-           and now() - states.switch.ps5lm_ps5_home_console.last_changed > timedelta(hours=2) }}
+      value_template: >-
+        {{ has_value('sensor.ps5_ai_tokens_generated')
+           and now() - states.sensor.ps5_ai_tokens_generated.last_changed > timedelta(hours=2)
+           and now() - states.switch.ps5_ai_console.last_changed > timedelta(hours=2) }}
   actions:
-    - action: switch.turn_off
-      target:
-        entity_id: switch.ps5lm_ps5_home_console
+    - action: ps5_launcher.standby
 ```
 
-It checks every 10 minutes rather than waiting with `for:`, because a Home Assistant restart cancels a `for:` wait and an
-idle model never changes the counter again. It only acts while the model is loaded: with PS5LM stopped the counter is
-unavailable, which would otherwise count as idle and send the console to rest mode in the middle of a game.
+For a dedicated AI-only console you can also trigger `ps5_launcher.standby` when `zone.home` has been empty for 15 minutes. This is a deliberate power policy, not an idle check: do not use it to automatically interrupt ongoing work or a game on a shared console.
 
-### Rest mode when nobody is home
+### Temperature, ready and failure alerts
 
-```yaml
-- alias: PS5LM off when the house is empty
-  triggers:
-    - trigger: numeric_state
-      entity_id: zone.home
-      below: 1
-      for: "00:15:00"
-  conditions:
-    - condition: state
-      entity_id: switch.ps5lm_ps5_home_console
-      state: "on"
-  actions:
-    - action: switch.turn_off
-      target:
-        entity_id: switch.ps5lm_ps5_home_console
-```
-
-### Overheat protection
-
-Stops PS5LM if the hottest SoC sensor stays above 85 °C, and tells you.
+A temperature warning can be automated without closing a game or interrupting an image job. Choose the temperature threshold for your own installation; it is not a hardware safety rating or a substitute for the console's built-in protections. To intentionally stop a detected AI title, select Off on the App entity after reviewing the workload.
 
 ```yaml
-- alias: PS5LM too hot
+- alias: PS5 temperature warning
   triggers:
     - trigger: numeric_state
-      entity_id: sensor.ps5lm_ps5_home_soc_temperature_hottest
+      entity_id: sensor.ps5_ai_soc_temperature_hottest
       above: 85
       for: "00:02:00"
   actions:
-    - action: switch.turn_off
-      target:
-        entity_id: switch.ps5lm_ps5_home_server
     - action: notify.notify
       data:
         message: >-
-          PS5LM stopped: SoC at {{ states('sensor.ps5lm_ps5_home_soc_temperature_hottest') }} °C,
-          fan {{ states('sensor.ps5lm_ps5_home_fan_speed') }} %.
-```
+          PS5 SoC at {{ states('sensor.ps5_ai_soc_temperature_hottest') }} °C,
+          fan duty {{ states('sensor.ps5_ai_fan_speed') }}%.
 
-### Ready and failure alerts
-
-```yaml
-- alias: PS5LM model ready
+- alias: PS5 active model ready
   triggers:
     - trigger: state
-      entity_id: binary_sensor.ps5lm_ps5_home_model_ready
+      entity_id: binary_sensor.ps5_ai_active_model_ready
       from: "off"
       to: "on"
   actions:
     - action: notify.notify
       data:
-        message: "{{ states('sensor.ps5lm_ps5_home_model') }} is ready."
+        message: "{{ states('sensor.ps5_ai_model') }} is ready."
 
-- alias: PS5LM start or stop failed
+- alias: PS5 operation failed
   triggers:
     - trigger: state
-      entity_id: sensor.ps5lm_ps5_home_status
+      entity_id: sensor.ps5_ai_status
       attribute: last_result
   conditions:
     - "{{ (trigger.to_state.attributes.last_result or '').startswith('failed') }}"
   actions:
     - action: notify.notify
       data:
-        message: "PS5LM: {{ trigger.to_state.attributes.last_result }}"
+        message: "PS5: {{ trigger.to_state.attributes.last_result }}"
 ```
 
-## Fleet worker mode
+## Fleet worker mode (PS5LM)
 
-PS5LM v0.11 can run as an RPC worker for another machine's llama.cpp ([fleet docs](https://github.com/cobanov/PS5LM/blob/main/docs/FLEET.md)): put `/data/PS5LM/fleet-worker.txt` on the console and the app serves no model API at all, only an RPC endpoint (the file's first line, `ip:port`). The integration reads that file and adapts:
+PS5LM v0.11 can run as an RPC worker for another machine's llama.cpp (see the [fleet documentation](https://github.com/cobanov/PS5LM/blob/main/docs/FLEET.md)). Put `/data/PS5LM/fleet-worker.txt` on the console. Its first line is `ip:port`; the app serves an RPC endpoint instead of a model API.
 
-- A start is ready when the RPC endpoint accepts a connection, not when `/health` answers (it never does). Status goes Starting the fleet worker, then Fleet worker ready.
-- **Model ready** stays off, so automations that treat it as "the model API can be used or closed" (an idle rest mode, a job stop) leave a worker alone.
-- The **Model** dropdown refuses to switch, with a message: a worker has no model of its own. Delete `fleet-worker.txt` and restart PS5LM to go back to a normal server.
-- A `fleet-worker.txt` without a valid `ip:port` first line fails the start at once instead of waiting 7 minutes.
-- Stop and Rest mode cancel a start that is still waiting for the model or the worker, instead of being refused until its 7 minute timeout ends.
+- Launching a fleet worker waits for the RPC endpoint to accept a connection instead of `/health`. Status reports Starting the fleet worker and Fleet worker ready.
+- Both model-ready sensors stay off; a worker has no local model API. The idle example above deliberately excludes workers.
+- Model selection is refused while PS5LM is configured as a worker. Remove `fleet-worker.txt` and restart PS5LM to return to a normal server.
+- A worker file without a valid endpoint fails the start rather than waiting seven minutes for a model API.
+- Stop and Rest mode cancel a pending app-start readiness wait. An in-progress model switch is a separate operation and may block other operations until it finishes or times out.
+- The RPC endpoint has no authentication; it is periodically probed with a plain TCP connection. Keep it on a trusted network.
 
-An unauthenticated RPC port is probed (a plain TCP connect, no data) while a worker runs, about once per scan. Keep workers on a trusted network, as the fleet docs require.
+## Troubleshooting and compatibility
 
-## Notes
+- Only one Remote Play session can be connected. Close chiaki-ng, the PS Remote Play app or another session if sign-in/rest mode is refused. The integration retries; Status can report `Failed: Remote Play is in use` while the failure is current.
+- With PS5LM installed on internal storage (`/data`), rest mode can suspend the app and preserve the loaded model. A subsequent start signs in and tries to resume it; if it does not respond within 40 seconds after sign-in, the launcher attempts to start it again.
+- Console exporter reads can stall inference briefly. Keep the console metric interval conservative. The integration attempts to avoid reads while work is detected, but not all active jobs are visible to it.
+- A console that was fully powered off needs the jailbreak (e.g. etaHEN) and websrv loaded again. Never use a power-cutting smart plug to stop inference or enter rest mode.
+- Upstream [PS5LM HA](https://github.com/phoinixgrr/ps5lm_ha) reports hardware testing with PS5LM 0.9.1, websrv 0.34, filemanager 1.12, ps5-exporter 0.2.0, a CFI-1216A console and Home Assistant 2026.10. Those are upstream results, not a hardware certification of this fork.
+- The fork tests use mocked console endpoints. PS5SD's documented API contract was reviewed against [PS5SD 1.12.1](https://github.com/Darkatek7/PS5SD/blob/e504a2c/docs/API.md); the earliest compatible PS5SD version and an end-to-end hardware compatibility matrix have not been established. If reporting a problem, include the integration, HA, PS5LM/PS5SD, websrv, filemanager and exporter versions relevant to your setup, and redact credentials.
 
-- Tested with PS5LM v0.9.1, websrv v0.34, filemanager v1.12 and ps5-exporter v0.2.0 on a CFI-1216A, Home Assistant 2026.10
-- The console handles one Remote Play session at a time. While chiaki-ng, the PS Remote Play app or a previous session is connected, rest mode (and the sign-in after a wake) is refused; the integration retries for up to 90 s and then shows "Failed: Remote Play is in use" in the Status sensor for 5 minutes. Close the other app and try again.
-- Reading the console metrics makes the console stall the model for a few seconds (the exporter walks the whole process table), so they are read only every 2 minutes and never while a request is running. Lowering the interval makes answers stutter.
-- With PS5LM on the console's internal storage (`/data`), rest mode suspends the app instead of closing it: the process and the loaded model stay, frozen until a user signs in. A start after such a wake shows Resuming PS5LM, signs in and lets the app continue, so the model does not load again. If the app does not answer within 40 s after the sign-in, it is launched once as usual.
-- A full power-off ends the jailbreak; etaHEN and websrv then have to be loaded again by hand
-- websrv and the PS5LM API have no authentication. Keep the console on a trusted network.
+## Releases and development
+
+The fork follows stable releases of the upstream **PS5LM Home Assistant integration**, not PS5LM or PS5SD title releases. The [upstream sync workflow](https://github.com/Shurov/ha-ps5-ai/actions/workflows/sync-ps5lm-upstream.yml) checks daily for new releases. It prepares the merge candidate, runs tests and validation, and publishes only after its release checks pass. The HACS check verifies repository and published-release metadata, rather than the unpublished candidate; a merge conflict or failed check requires manual intervention.
+
+Fork version numbers use `upstream-major.minor.patch.fork-revision`. Upstream merges retain the fork revision: `0.3.8.2` becomes `0.3.9.2`. To publish additional fork changes, run the sync workflow manually with a higher **Fork revision**. Use **Test current fork** (`test_current`) to test the fork tip even when there is no new upstream release. Do not hand-push release tags; use the tested-candidate workflow to publish.
+
+The test suite can be run with `python -m pip install -r requirements_test.txt` and `python -m pytest` in a development environment compatible with the selected HA release. CI checks the minimum and current HA versions; hardware tests remain separate.
 
 ## Credits and license
 
-Built on [PS5LM](https://github.com/cobanov/PS5LM), [chiaki-ng](https://github.com/streetpea/chiaki-ng), [ps5-payload-websrv](https://github.com/ps5-payload-dev/websrv) and [ps5-exporter](https://github.com/Marice/ps5-exporter).
+This repository is a fork of [phoinixgrr/ps5lm_ha](https://github.com/phoinixgrr/ps5lm_ha). Thanks to the original author and contributors for the console launcher, Remote Play lifecycle, PS5LM integration, tests and documentation, and to the authors of [PS5LM](https://github.com/cobanov/PS5LM), [PS5SD](https://github.com/Darkatek7/PS5SD), [chiaki-ng](https://github.com/streetpea/chiaki-ng), [ps5-payload-websrv](https://github.com/ps5-payload-dev/websrv), [PS5 web file manager](https://github.com/owendswang/ps5-web-file-manager) and [ps5-exporter](https://github.com/Marice/ps5-exporter).
 
 [AGPL-3.0](LICENSE), because the Remote Play code is derived from chiaki-ng. Not affiliated with Sony Interactive Entertainment.
