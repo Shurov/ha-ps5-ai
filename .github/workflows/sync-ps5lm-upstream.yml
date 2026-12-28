@@ -1,4 +1,4 @@
-name: Sync upstream PS5SD releases
+name: Sync upstream PS5LM integration releases
 on:
   schedule:
     - cron: '17 8 * * *'
@@ -14,7 +14,7 @@ on:
         default: false
 permissions: {}
 concurrency:
-  group: ps5sd-release-sync
+  group: ps5lm-upstream-release-sync
   cancel-in-progress: false
 env:
   UPSTREAM: phoinixgrr/ps5lm_ha
@@ -130,7 +130,7 @@ jobs:
         if: steps.prepare.outputs.test == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ps5sd-candidate
+          name: ps5lm-candidate
           path: candidate.bundle
           retention-days: 7
 
@@ -140,30 +140,85 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: '3.13'
+            ha: '2025.1.0'
+            ha-requirement: 'homeassistant==2025.1.0'
+          - python-version: '3.14'
+            ha: latest
+            ha-requirement: 'homeassistant>=2025.1.0'
+    name: Test candidate (HA ${{ matrix.ha }})
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: ps5sd-candidate
+          name: ps5lm-candidate
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.14'
+          python-version: ${{ matrix.python-version }}
       - name: Verify the candidate and run all tests
         env:
           CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+          HA_REQUIREMENT: ${{ matrix.ha-requirement }}
         run: |
           set -euo pipefail
           git clone -q --branch tested-candidate candidate.bundle candidate
           cd candidate
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          python -m pip install -r requirements_test.txt
+          python -m pip install -r requirements_test.txt "$HA_REQUIREMENT"
+          python -m pip show homeassistant
           python -m pytest -ra --tb=short
       - name: Report test failure
         if: failure()
         run: echo 'The candidate was not published. See the failed step for dependency errors or failing test names.' >> "$GITHUB_STEP_SUMMARY"
 
+  validate_candidate:
+    needs: prepare
+    if: needs.prepare.outputs.test == 'true'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ps5lm-candidate
+          path: ${{ runner.temp }}/candidate
+      - name: Verify exact candidate and HACS source-package metadata
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Hassfest mounts GITHUB_WORKSPACE, so clone the candidate there.
+          git clone -q --branch tested-candidate "$RUNNER_TEMP/candidate/candidate.bundle" "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          python3 scripts/validate_release_candidate.py "$VERSION"
+      - name: Hassfest validation on the exact candidate
+        uses: home-assistant/actions/hassfest@master
+
+  validate_hacs:
+    needs: prepare
+    if: needs.prepare.outputs.test == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - name: HACS repository and existing fork validation
+        # HACS's official action fetches GitHub content rather than our local bundle.
+        # Check the repository and current published branch; the unpublished candidate
+        # is checked locally in validate_candidate and tested in test.
+        uses: hacs/action@main
+        with:
+          category: integration
+          repository: ${{ github.repository }}
+          comment: 'false'
+
   publish:
-    needs: [prepare, test]
-    if: needs.prepare.outputs.publish == 'true' && needs.test.result == 'success'
+    needs: [prepare, test, validate_candidate, validate_hacs]
+    if: needs.prepare.outputs.publish == 'true' && needs.test.result == 'success' && needs.validate_candidate.result == 'success' && needs.validate_hacs.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -171,7 +226,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: ps5sd-candidate
+          name: ps5lm-candidate
       - name: Push the tested merge
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,24 +247,31 @@ jobs:
             echo 'Fork branch moved while tests ran. The candidate was not published.' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          # A conflicting existing tag must stop the release before changing main.
+          tag="refs/tags/v$VERSION"
+          existing=$(git ls-remote "$url" "$tag" "$tag^{}")
+          tag_tip=$(awk '$2 ~ /\^\{\}$/ {print $1; peeled=1} $2 !~ /\^\{\}$/ {direct=$1} END {if (!peeled && direct) print direct}' <<< "$existing")
+          if [[ -n "$existing" && "$tag_tip" != "$tip" ]]; then
+            echo 'Existing version tag points to another commit; refusing to publish.' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
-          if [[ "$tip" != "$PREVIOUS" ]]; then
-            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-              push "$url" "refs/heads/tested-candidate:$ref"
+          # Publish the tested branch and a new lightweight tag together. The branch
+          # lease enforces the previously tested base, and the ancestor check above
+          # guarantees this cannot turn into a history rewrite.
+          refs=("refs/heads/tested-candidate:$ref")
+          if [[ -z "$existing" ]]; then
+            refs+=("$tip:$tag")
           fi
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push --atomic --force-with-lease="$ref:$PREVIOUS" "$url" "${refs[@]}"
           test "$(git ls-remote --exit-code "$url" "$ref" | cut -f1)" = "$tip"
-          printf 'Published tested merge %s to %s.\n' "$tip" "$FORK_BRANCH" >> "$GITHUB_STEP_SUMMARY"
-          existing=$(git ls-remote "$url" "refs/tags/v$VERSION" "refs/tags/v$VERSION^{}")
-          if [[ -n "$existing" ]]; then
-            tag_tip=$(printf '%s\n' "$existing" | tail -1 | cut -f1)
-            if [[ "$tag_tip" != "$tip" ]]; then
-              echo 'Existing version tag points to another commit; refusing to overwrite it.' | tee -a "$GITHUB_STEP_SUMMARY"
-              exit 1
-            fi
-          fi
+          existing=$(git ls-remote --exit-code "$url" "$tag" "$tag^{}")
+          tag_tip=$(awk '$2 ~ /\^\{\}$/ {print $1; peeled=1} $2 !~ /\^\{\}$/ {direct=$1} END {if (!peeled && direct) print direct}' <<< "$existing")
+          test "$tag_tip" = "$tip"
           if ! gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$tip" \
+            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "v$VERSION" --notes "Tested PS5 AI release based on upstream $UPSTREAM."
           fi
           printf 'Published release v%s.\n' "$VERSION" >> "$GITHUB_STEP_SUMMARY"
