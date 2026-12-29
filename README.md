@@ -117,7 +117,7 @@ The integration registers these actions under `ps5_launcher`. If more than one P
 | `ps5_launcher.start_app` | Wake, sign in and launch. Optional `title_id` (defaults to configured PS5LM), `ready_url` (see below), `wait` (defaults to false). |
 | `ps5_launcher.stop_app` | Legacy action for stopping PS5LM. Use the App selector's `Off` option for the detected active AI app. |
 
-When `start_app` is called with `wait: true`, it waits for the launch sequence and the readiness URL (or RPC endpoint for a PS5LM fleet worker). PS5LM normally uses its `/health` route. PS5SD defaults to port 7860's public `/ps5sd/v1/auth` route, as described above; use the Active model ready sensor to check the model afterward. A custom readiness URL overrides the default.
+When `start_app` is called with `wait: true`, it waits for the launch sequence and the readiness URL (or RPC endpoint for a PS5LM fleet worker). PS5LM normally uses its `/health` route. PS5SD defaults to port 7860's public `/ps5sd/v1/auth` route, as described above; use the Active model ready sensor to check the model afterward. A custom readiness URL overrides the default. Set `wait_for: model` to require an authenticated, loaded PS5SD model; standby, authentication and load errors are reported. PS5LM fleet workers have no local model and cannot satisfy model readiness. An explicit readiness URL is still checked before model readiness.
 
 ### Ready on demand
 

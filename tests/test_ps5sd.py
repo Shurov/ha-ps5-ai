@@ -616,3 +616,60 @@ def test_library_auth_errors_back_off_using_a_keyless_probe(monkeypatch, code, d
     clock.return_value += 1
     assert client.library().authorized
     request.assert_called_with(MODELS_PATH)
+
+@pytest.mark.parametrize(("library", "message"), [
+    (PS5SDLibrary(authorized=False, error="Check API key"), "API key"),
+    (PS5SDLibrary(standby=True), "standby"),
+    (PS5SDLibrary(error="out of memory"), "out of memory"),
+])
+def test_model_wait_reports_specific_failure(monkeypatch, library, message):
+    client = PS5SDClient("192.0.2.10")
+    monkeypatch.setattr(client, "library", lambda: library)
+    with pytest.raises(PS5Error, match=message):
+        client.wait_for_model(threading.Event())
+
+
+def test_model_wait_requires_loaded_authenticated_model(monkeypatch):
+    client = PS5SDClient("192.0.2.10")
+    answers = iter([PS5SDLibrary(switching=True), PS5SDLibrary(loaded="flux")])
+    monkeypatch.setattr(client, "library", lambda: next(answers))
+    cancel = MagicMock()
+    cancel.is_set.return_value = False
+    cancel.wait.return_value = False
+    client.wait_for_model(cancel)
+    cancel.wait.assert_called_once()
+
+
+def test_model_wait_times_out_when_unreachable(monkeypatch):
+    client = PS5SDClient("192.0.2.10")
+    monkeypatch.setattr(client, "library", lambda: None)
+    with pytest.raises(PS5Error, match="timeout"):
+        client.wait_for_model(threading.Event(), timeout=0)
+
+async def test_model_wait_runs_after_ps5sd_service_start():
+    async def execute(func, *args):
+        return func(*args)
+    async def operation(name, step, work, **kwargs):
+        await work()
+    client = MagicMock()
+    ps5sd = MagicMock(ready_url="http://ps5:7860/ps5sd/v1/auth")
+    coordinator = SimpleNamespace(client=client, ps5sd=ps5sd, op_lock=MagicMock(),
+                                  cancel_start=MagicMock(), _operation=operation,
+                                  hass=SimpleNamespace(async_add_executor_job=execute), _progress=MagicMock())
+    await PS5Coordinator.async_app_on(coordinator, PS5SD_TITLE_ID, None, "model")
+    client.start.assert_called_once_with(PS5SD_TITLE_ID, ps5sd.ready_url, coordinator._progress, coordinator.cancel_start)
+    ps5sd.wait_for_model.assert_called_once_with(coordinator.cancel_start)
+
+
+async def test_model_wait_rejects_fleet_worker():
+    async def execute(func, *args):
+        return func(*args)
+    async def operation(name, step, work, **kwargs):
+        await work()
+    client = MagicMock()
+    client.fleet_worker.return_value = "192.0.2.10:50052"
+    coordinator = SimpleNamespace(client=client, ps5sd=MagicMock(), op_lock=MagicMock(),
+                                  cancel_start=MagicMock(), _operation=operation,
+                                  hass=SimpleNamespace(async_add_executor_job=execute), _progress=MagicMock())
+    with pytest.raises(PS5Error, match="fleet workers"):
+        await PS5Coordinator.async_app_on(coordinator, None, None, "model")

@@ -89,6 +89,7 @@ SERVICE_SCHEMA = vol.Schema(
         vol.Optional("title_id"): cv.string,
         vol.Optional("ready_url"): cv.string,
         vol.Optional("wait", default=False): cv.boolean,
+        vol.Optional("wait_for", default="app"): vol.In(("app", "model")),
     }
 )
 
@@ -421,7 +422,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         await self._cancel_pending_start()
         await self._operation("console_off", "Sending the console to rest mode", lambda: self.hass.async_add_executor_job(self.client.standby))
 
-    async def async_app_on(self, title_id: str | None = None, ready_url: str | None = None) -> None:
+    async def async_app_on(self, title_id: str | None = None, ready_url: str | None = None, wait_for: str = "app") -> None:
         """Wake the console if needed, sign in, start PS5LM and wait for the model if a health URL is set."""
         if title_id == PS5SD_TITLE_ID and ready_url is None:
             ready_url = self.ps5sd.ready_url
@@ -434,6 +435,15 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
                 await self.hass.async_add_executor_job(
                     self.client.start, title_id, ready_url, self._progress, self.cancel_start
                 )
+                if wait_for == "model":
+                    if title_id == PS5SD_TITLE_ID:
+                        await self.hass.async_add_executor_job(self.ps5sd.wait_for_model, self.cancel_start)
+                    elif await self.hass.async_add_executor_job(self.client.fleet_worker) is not None:
+                        raise PS5Error("fleet workers have no local model to wait for")
+                    elif ready_url is not None and ready_url != self.client.ready_url:
+                        await self.hass.async_add_executor_job(
+                            self.client._wait_until_ready, self.client.ready_url, title_id or self.client.title_id, self.cancel_start
+                        )
             finally:
                 self.launching_ps5sd = False
 
@@ -551,7 +561,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         await coordinator_for(call).async_console_off()
 
     async def handle_start_app(call: ServiceCall) -> None:
-        coro = coordinator_for(call).async_app_on(call.data.get("title_id"), call.data.get("ready_url"))
+        coro = coordinator_for(call).async_app_on(call.data.get("title_id"), call.data.get("ready_url"), call.data.get("wait_for", "app"))
         if call.data["wait"]:
             await coro
         else:

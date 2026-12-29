@@ -138,6 +138,26 @@ class PS5SDClient:
             active=data.get("active") or None, standby=bool(data.get("standby")), family=family or None,
         )
 
+    def wait_for_model(self, cancel: threading.Event, timeout: float = SWITCH_TIMEOUT) -> None:
+        """Wait for an authenticated, loaded model, or report a concrete failure."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if cancel.is_set():
+                raise PS5Interrupted("the model wait was cancelled")
+            library = self.library()
+            if library is not None:
+                if not library.authorized:
+                    raise PS5Error(library.error or "PS5SD authentication failed")
+                if library.error:
+                    raise PS5Error(f"PS5SD model load failed: {library.error}")
+                if library.standby and not library.switching:
+                    raise PS5Error("PS5SD is in standby; select a model first")
+                if library.loaded and not library.switching and not library.standby:
+                    return
+            if cancel.wait(3):
+                raise PS5Interrupted("the model wait was cancelled")
+        raise PS5Error("PS5SD model did not become ready before timeout")
+
     def job_counts(self) -> tuple[int, int] | None:
         """Return queued and generating async job counts without retaining job metadata."""
         data = self._telemetry("/ps5sd/v1/jobs")

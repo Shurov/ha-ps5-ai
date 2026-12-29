@@ -30,6 +30,15 @@ start_app:
       example: PPSA99575
       selector:
         text:
+    wait_for:
+      name: Readiness target
+      description: Choose app service reachability or an authenticated loaded model. Fleet workers do not have a local model.
+      default: app
+      selector:
+        select:
+          options:
+            - app
+            - model
     ready_url:
       name: App readiness URL
       description: Wait until this URL answers HTTP 200. PS5SD defaults to its /ps5sd/v1/auth route on port 7860.
