@@ -2,15 +2,23 @@
 
 import asyncio
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import yaml
 
 from custom_components.ps5_launcher.backends import ActiveApp
 from custom_components.ps5_launcher.ensure_model import _launch_guard, ensure_model
 from custom_components.ps5_launcher.ps5client import PS5Error
 from custom_components.ps5_launcher.ps5sd import PS5SDLibrary
+
+
+def test_service_descriptions_are_valid_yaml():
+    path = Path(__file__).resolve().parents[1] / "custom_components" / "ps5_launcher" / "services.yaml"
+    services = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert {"app", "model_id", "busy_policy", "timeout", "wait"} <= services["ensure_model"]["fields"].keys()
 
 
 @pytest.fixture

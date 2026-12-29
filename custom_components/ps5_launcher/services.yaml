@@ -71,7 +71,7 @@ ensure_model:
             - PS5SD
     model_id:
       name: Model ID
-      description: Backend model ID, or its qualified ps5lm: or ps5sd: ID from the Model selector.
+      description: "Backend model ID, or its qualified ps5lm: or ps5sd: ID from the Model selector."
       required: true
       example: flux3-klein-q4
       selector:
