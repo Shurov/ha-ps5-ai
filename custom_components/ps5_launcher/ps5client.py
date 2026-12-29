@@ -360,7 +360,8 @@ class PS5Client:
         self.web_port = web_port
         self.ready_url = ready_url
         self._api_key = api_key
-        self.auth_denied = False
+        self._health_denied = None
+        self._props_denied = None
         self.exporter_port = exporter_port
         self.llm_metrics = llm_metrics
         self.console_metrics = console_metrics
@@ -382,6 +383,17 @@ class PS5Client:
         except (OSError, ValueError):
             return None
 
+    @property
+    def denied_reason(self) -> str | None:
+        code = self._health_denied or self._props_denied
+        if code == 403:
+            return "PS5LM refused the request (HTTP 403); use an IP address or a local name in the API URL"
+        return "PS5LM authentication failed; check the API key" if code == 401 else None
+
+    @property
+    def auth_denied(self) -> bool:
+        return self.denied_reason is not None
+
     def _model_request(self, url: str, timeout: float, read: bool = False) -> int | str | None:
         """Send credentials only to the selected endpoint and never follow redirects."""
         class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -392,19 +404,23 @@ class PS5Client:
         try:
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout) as response:
                 if read and url == f"{self.llama_base}/props":
-                    self.auth_denied = False
+                    self._props_denied = None
                 return response.read().decode(errors="replace") if read else response.status
         except urllib.error.HTTPError as err:
             if read and url == f"{self.llama_base}/props":
-                self.auth_denied = err.code in (401, 403)
+                self._props_denied = err.code if err.code in (401, 403) else None
             return None if read else err.code
         except (OSError, ValueError):
+            if read and url == f"{self.llama_base}/props":
+                self._props_denied = None
             return None
 
     def _ready_http(self, url: str, title: str, timeout: float = 4.0) -> int | None:
         if title != PS5SD_TITLE_ID and url == self.ready_url:
             result = self._model_request(url, timeout) if self._api_key else self._http(url, timeout=timeout)
-            self.auth_denied = result in (401, 403)
+            self._health_denied = result if result in (401, 403) else None
+            if result != 200:
+                self._props_denied = None
             return result
         return self._http(url) if timeout == 4.0 else self._http(url, timeout=timeout)
 
@@ -450,13 +466,15 @@ class PS5Client:
         try:
             with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310
                 if url == f"{self.llama_base}/props":
-                    self.auth_denied = False
+                    self._props_denied = None
                 return response.read().decode(errors="replace")
         except urllib.error.HTTPError as err:
             if url == f"{self.llama_base}/props":
-                self.auth_denied = err.code in (401, 403)
+                self._props_denied = err.code if err.code in (401, 403) else None
             return None
         except (OSError, ValueError):
+            if url == f"{self.llama_base}/props":
+                self._props_denied = None
             return None
 
     def fetch_metrics(self, console_ready: bool, app_running: bool, scrape_console: bool = True) -> dict[str, float | str]:
@@ -727,7 +745,7 @@ class PS5Client:
     def _resume_ready(self, ready: str, title: str) -> bool:
         result = self._ready_http(ready, title)
         if title != PS5SD_TITLE_ID and ready == self.ready_url and result in (401, 403):
-            raise PS5Error("PS5LM authentication failed; check the API key")
+            raise PS5Error(self.denied_reason or "PS5LM authentication failed; check the API key")
         return result == 200
 
     def _resume_probe_confirms_app(self, ready: str, title: str) -> bool:

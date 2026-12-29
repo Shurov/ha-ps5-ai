@@ -145,7 +145,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         ready = None
         if running and self.client.ready_url:
             ready = await self.hass.async_add_executor_job(self.client.is_ready)
-            if not ready and await self.hass.async_add_executor_job(self.client.app_process_alive) is False:
+            if not ready and not getattr(self.client, "auth_denied", False) and await self.hass.async_add_executor_job(self.client.app_process_alive) is False:
                 running, ready = False, None
         return running, ready
 
@@ -315,8 +315,8 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         if data.get("app_running"):
             if data.get("worker"):
                 return "Fleet worker ready" if data.get("app_ready") else "Starting the fleet worker"
-            if getattr(self.client, "auth_denied", False):
-                return "PS5LM authentication failed; check API key"
+            if reason := getattr(self.client, "denied_reason", None):
+                return reason
             if self.client.ready_url:
                 return "Model ready" if data.get("app_ready") else "Loading the model"
             return "PS5LM running"
