@@ -127,10 +127,12 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         self.switching_to: str | None = None  # the model a running switch is loading, so the sensors can name it
         self.op_lock = asyncio.Lock()
         self.cancel_start = threading.Event()  # set by a stop or rest-mode request to end a start that is still waiting
+        self.cancel_model_switch = threading.Event()
         self.pending: str | None = None  # console_on, console_off, app_on, app_off while an operation runs
         self.step: str = ""
         self.last_result: str | None = None
         self.failure: tuple[str, float] | None = None  # (reason, when) of the last failed operation, shown in Status for a while
+        self._failure_operation: str | None = None
 
     async def _app_state(self) -> tuple[bool | None, bool | None]:
         """Whether the app runs and whether its model answers. The sandbox folder outlives the app (after a close or a rest
@@ -287,7 +289,8 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         # A model that became ready after its start timed out is not a failure any more.
         active: ActiveApp | None = data.get("active_app")
         app_ready = active.model_ready if active is not None else data.get("app_ready")
-        if self.failure and not app_ready and time.monotonic() - self.failure[1] < FAILURE_SHOWN_FOR:
+        if (self.failure and (not app_ready or getattr(self, "_failure_operation", None) == "ps5sd model switch")
+                and time.monotonic() - self.failure[1] < FAILURE_SHOWN_FOR):
             return f"Failed: {self.failure[0]}"[:255]
         console = data.get("console")
         if console == "standby":
@@ -352,6 +355,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         async with self.op_lock:
             started = time.monotonic()
             self.failure = None
+            self._failure_operation = None
             self.pending, self.step = name, first_step
             self.async_update_listeners()
             try:
@@ -363,6 +367,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             except PS5Error as err:
                 self.last_result = f"failed: {err}"
                 self.failure = (str(err), time.monotonic())
+                self._failure_operation = name
                 raise HomeAssistantError(str(err)) from err
             else:
                 self.last_result = (f"{result} in {time.monotonic() - started:.0f} s"
@@ -378,18 +383,19 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         await self._operation("console_on", "Waking the console", lambda: self.hass.async_add_executor_job(self.client.wake_and_wait))
 
     async def _cancel_pending_start(self) -> None:
-        """Rest mode and Stop end a start that is still waiting for the model or the worker. Without this they are
-        refused ("another PS5 operation is still running") for as long as that wait lasts, up to READY_TIMEOUT, which
-        is the one moment someone wants to stop it."""
-        if self.pending != "app_on":
+        """Stop a local start or PS5SD model-switch wait before a stop, rest or unload."""
+        if self.pending not in ("app_on", "ps5sd model switch"):
             return
-        self.cancel_start.set()
+        if self.pending == "app_on":
+            self.cancel_start.set()
+        else:
+            self.cancel_model_switch.set()
         try:
             async with asyncio.timeout(CANCEL_WAIT):
                 async with self.op_lock:  # the start releases it once its wait has ended
                     pass
         except TimeoutError as err:
-            raise HomeAssistantError("the start did not stop in time; try again in a moment") from err
+            raise HomeAssistantError("the operation did not stop in time; try again in a moment") from err
 
     async def async_console_off(self) -> None:
         """Put the console in rest mode (this also ends the running app)."""
@@ -471,7 +477,7 @@ class PS5Intent(intent.IntentHandler):
             response.async_set_speech(speech["none"])
             return response
         coordinator: PS5Coordinator = entries[0].runtime_data.coordinator
-        if coordinator.op_lock.locked():
+        if coordinator.op_lock.locked() and (self.intent_type == "PS5Start" or coordinator.pending not in ("app_on", "ps5sd model switch")):
             response.async_set_speech(speech["busy"])
         elif self.intent_type == "PS5Start":
             if coordinator.app_is_on():
@@ -580,4 +586,5 @@ async def _options_updated(hass: HomeAssistant, entry: PS5ConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: PS5ConfigEntry) -> bool:
+    await entry.runtime_data.coordinator._cancel_pending_start()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

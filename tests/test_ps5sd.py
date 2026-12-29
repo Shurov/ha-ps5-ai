@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import asyncio
+import threading
 import urllib.error
 from dataclasses import replace
 from types import SimpleNamespace
@@ -142,6 +144,63 @@ def test_model_switch_reports_load_failure(monkeypatch):
         client.switch_model("moss")
 
 
+def test_model_switch_cancellation_wins_over_confirmation(monkeypatch):
+    client = PS5SDClient("192.0.2.10")
+    cancel = threading.Event()
+    monkeypatch.setattr(client, "_request", lambda *args: {})
+
+    def poll():
+        cancel.set()
+        return PS5SDLibrary(loaded="moss")
+
+    monkeypatch.setattr(client, "library", poll)
+    with pytest.raises(PS5Error, match="backend may still be loading"):
+        client.switch_model("moss", cancel)
+
+
+def test_model_switch_disappearance_times_out_and_next_switch_succeeds(monkeypatch):
+    client = PS5SDClient("192.0.2.10")
+    monkeypatch.setattr(client, "_request", lambda *args: {})
+    monkeypatch.setattr("custom_components.ps5_launcher.ps5sd.SWITCH_TIMEOUT", 0)
+    with pytest.raises(PS5Error, match="did not confirm"):
+        client.switch_model("moss", threading.Event())
+    monkeypatch.setattr("custom_components.ps5_launcher.ps5sd.SWITCH_TIMEOUT", 10)
+    monkeypatch.setattr(client, "library", lambda: PS5SDLibrary(loaded="moss"))
+    client.switch_model("moss", threading.Event())
+
+
+async def test_stop_cancels_long_switch_and_next_operation_succeeds():
+    model = make_select([])
+    coordinator = model.coordinator
+    coordinator.data = {"active_app": ActiveApp("PS5SD", PS5SD_TITLE_ID, "FLUX"),
+                        "ps5sd": PS5SDLibrary({"MOSS": "moss"}, "flux")}
+    coordinator.op_lock = asyncio.Lock()
+    coordinator.cancel_model_switch = threading.Event()
+    coordinator.pending = None
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator._operation = PS5Coordinator._operation.__get__(coordinator)
+    coordinator._cancel_pending_start = PS5Coordinator._cancel_pending_start.__get__(coordinator)
+    coordinator.ps5sd.ready_url = "http://example.test"
+    entered = threading.Event()
+
+    def switch(model_id, cancel):
+        entered.set()
+        cancel.wait(10)
+        raise PS5Error("Stopped waiting; backend may still be loading")
+
+    coordinator.ps5sd.switch_model = switch
+    model.hass.async_add_executor_job = lambda func, *args: asyncio.to_thread(func, *args)
+    coordinator.hass = model.hass
+    task = asyncio.create_task(model.async_select_option("MOSS"))
+    assert await asyncio.to_thread(entered.wait, 2)
+    await PS5Coordinator.async_stop_active_app(coordinator)
+    with pytest.raises(HomeAssistantError, match="backend may still be loading"):
+        await task
+    coordinator.client.stop_active_app.assert_called_once_with("http://example.test")
+    assert coordinator.pending is None and not coordinator.op_lock.locked()
+    await coordinator._operation("next", "Next", AsyncMock())
+
+
 async def test_app_selector_uses_the_existing_launcher_for_both_titles():
     model = make_select([])
     coordinator = model.coordinator
@@ -179,7 +238,7 @@ async def test_dropdown_follows_external_app_changes_and_routes_model_switch():
 
     coordinator._operation = run_operation
     await model.async_select_option("MOSS")
-    coordinator.ps5sd.switch_model.assert_called_once_with("moss")
+    coordinator.ps5sd.switch_model.assert_called_once_with("moss", coordinator.cancel_model_switch)
     coordinator.client.upload_file.assert_not_called()
 
     coordinator.data = {"active_app": ActiveApp("PS5LM", "PPSA99575", "Qwen")}

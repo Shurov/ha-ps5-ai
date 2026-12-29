@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from homeassistant.components.select import SelectEntity
@@ -140,10 +141,23 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
             raise HomeAssistantError("PS5SD is already loading a model")
         if option not in image.models:
             raise HomeAssistantError(f"{option} is not a loadable PS5SD model")
-        await self.coordinator._operation(
-            "model switch", f"Switching PS5SD to {option}",
-            lambda: self.hass.async_add_executor_job(self.coordinator.ps5sd.switch_model, image.models[option]),
-        )
+        async def switch_image() -> None:
+            cancel = self.coordinator.cancel_model_switch
+            cancel.clear()
+            task = asyncio.ensure_future(self.hass.async_add_executor_job(
+                self.coordinator.ps5sd.switch_model, image.models[option], cancel
+            ))
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancel.set()
+                try:
+                    await asyncio.shield(task)
+                except PS5Error:
+                    pass
+                raise
+
+        await self.coordinator._operation("ps5sd model switch", f"Switching PS5SD to {option}", switch_image)
 
     async def _async_select_llm(self, option: str) -> None:
         """Switch PS5LM to `option` (a model name without .gguf).

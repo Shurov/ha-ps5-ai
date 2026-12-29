@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -173,8 +174,13 @@ class PS5SDClient:
             return None
         return data if isinstance(data, dict) else None
 
-    def switch_model(self, model_id: str) -> None:
+    def switch_model(self, model_id: str, cancel: threading.Event | None = None) -> None:
         """Change models in PS5SD and wait for confirmation that the requested model loaded."""
+        def check_cancelled() -> None:
+            if cancel is not None and cancel.is_set():
+                raise PS5Error("Stopped waiting for the PS5SD model switch; the backend may still be loading")
+
+        check_cancelled()
         try:
             self._request(f"{MODELS_PATH}/active", {"id": model_id})
         except urllib.error.HTTPError as err:
@@ -184,11 +190,17 @@ class PS5SDClient:
 
         deadline = time.monotonic() + SWITCH_TIMEOUT
         while time.monotonic() < deadline:
+            check_cancelled()
             library = self.library()
+            check_cancelled()
             if library and not library.switching:
                 if library.error:
                     raise PS5Error(library.error)
                 if library.loaded == model_id:
                     return
-            time.sleep(2)
+            if cancel is None:
+                time.sleep(2)
+            else:
+                cancel.wait(min(2, max(0, deadline - time.monotonic())))
+        check_cancelled()
         raise PS5Error(f"PS5SD did not confirm that {model_id} loaded")
