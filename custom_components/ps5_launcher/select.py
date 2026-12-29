@@ -157,7 +157,8 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
                     pass
                 raise
 
-        await self.coordinator._operation("ps5sd model switch", f"Switching PS5SD to {option}", switch_image)
+        await self.coordinator._operation("ps5sd model switch", f"Switching PS5SD to {option}", switch_image,
+                                          target_title=PS5SD_TITLE_ID, target_model=option)
 
     async def _async_select_llm(self, option: str) -> None:
         """Switch PS5LM to `option` (a model name without .gguf).
@@ -203,6 +204,7 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
                 raise HomeAssistantError(f"PS5LM started with {loaded}, not {option}")
 
         try:
-            await self.coordinator._operation("model switch", f"switching to {option}", switch)
+            await self.coordinator._operation("model switch", f"switching to {option}", switch,
+                                              target_title=client.title_id, target_model=option)
         finally:
             self.coordinator.switching_to = None

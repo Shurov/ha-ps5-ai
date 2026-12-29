@@ -99,6 +99,7 @@ class PS5StatusSensor(PS5Entity, SensorEntity):
             "app_running": data.get("app_running"),
             "title_id": self.coordinator.client.title_id,
             "last_result": self.coordinator.last_result,
+            "last_operation": getattr(self.coordinator, "last_operation", None),
             "active_app": active.name if active else ("Off" if data.get("app_identity") == "absent" else None),
             "app_identity": data.get("app_identity", "unknown"),
             "last_confirmed_app": data.get("last_confirmed_app"),

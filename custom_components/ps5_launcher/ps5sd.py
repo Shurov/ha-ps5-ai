@@ -11,7 +11,7 @@ import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field
 
-from .ps5client import PS5Error
+from .ps5client import PS5Error, PS5Interrupted
 
 MODELS_PATH = "/ps5sd/v1/app/models"
 SWITCH_TIMEOUT = 420
@@ -178,7 +178,7 @@ class PS5SDClient:
         """Change models in PS5SD and wait for confirmation that the requested model loaded."""
         def check_cancelled() -> None:
             if cancel is not None and cancel.is_set():
-                raise PS5Error("Stopped waiting for the PS5SD model switch; the backend may still be loading")
+                raise PS5Interrupted("Stopped waiting for the PS5SD model switch; the backend may still be loading")
 
         check_cancelled()
         try:

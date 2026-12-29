@@ -10,7 +10,7 @@ import time
 from functools import partial
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import voluptuous as vol
@@ -131,6 +131,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         self.pending: str | None = None  # console_on, console_off, app_on, app_off while an operation runs
         self.step: str = ""
         self.last_result: str | None = None
+        self.last_operation: dict[str, Any] | None = None
         self.failure: tuple[str, float] | None = None  # (reason, when) of the last failed operation, shown in Status for a while
         self._failure_operation: str | None = None
 
@@ -286,11 +287,13 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         if self.pending:
             return self.step or "Working"
         data = self.data or {}
-        # A model that became ready after its start timed out is not a failure any more.
         active: ActiveApp | None = data.get("active_app")
-        app_ready = active.model_ready if active is not None else data.get("app_ready")
-        if (self.failure and (not app_ready or getattr(self, "_failure_operation", None) == "ps5sd model switch")
-                and time.monotonic() - self.failure[1] < FAILURE_SHOWN_FOR):
+        operation = getattr(self, "last_operation", None) or {}
+        target_reached = (active is not None and active.model_ready
+                          and operation.get("target_title") == active.title_id
+                          and (operation.get("target_model") is None or operation["target_model"] == active.model)
+                          and operation.get("name") in ("app_on", "model switch", "ps5sd model switch"))
+        if self.failure and not target_reached and time.monotonic() - self.failure[1] < FAILURE_SHOWN_FOR:
             return f"Failed: {self.failure[0]}"[:255]
         console = data.get("console")
         if console == "standby":
@@ -349,7 +352,8 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         self.hass.loop.call_soon_threadsafe(self._set_step, message)
 
     # -- operations -------------------------------------------------------------------------------------------------
-    async def _operation(self, name: str, first_step: str, work: Callable[[], Awaitable[Any]]) -> Any:
+    async def _operation(self, name: str, first_step: str, work: Callable[[], Awaitable[Any]],
+                         *, target_title: str | None = None, target_model: str | None = None) -> Any:
         if self.op_lock.locked():
             raise HomeAssistantError("another PS5 operation is still running")
         async with self.op_lock:
@@ -358,23 +362,35 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             self._failure_operation = None
             self.pending, self.step = name, first_step
             self.async_update_listeners()
+            outcome, error = "success", None
             try:
                 result = await work()
             except PS5Interrupted as err:
                 # Not a failure to show: the console did something else meanwhile, and Status should say what it does now.
                 _LOGGER.info("%s: %s stopped: %s", self.client.host, name, err)
+                outcome, error = "cancelled", str(err)
                 self.last_result = f"stopped: {err}"
-            except PS5Error as err:
+            except asyncio.CancelledError:
+                outcome, error = "cancelled", "Operation cancelled"
+                self.last_result = "stopped: Operation cancelled"
+                raise
+            except Exception as err:
+                outcome, error = "failed", str(err)
                 self.last_result = f"failed: {err}"
                 self.failure = (str(err), time.monotonic())
                 self._failure_operation = name
-                raise HomeAssistantError(str(err)) from err
+                if isinstance(err, PS5Error):
+                    raise HomeAssistantError(str(err)) from err
+                raise
             else:
                 self.last_result = (f"{result} in {time.monotonic() - started:.0f} s"
                                     if name == "app_off" and isinstance(result, str)
                                     else f"ok in {time.monotonic() - started:.0f} s")
                 return result
             finally:
+                self.last_operation = {"name": name, "outcome": outcome, "target_title": target_title,
+                                       "target_model": target_model, "error": error,
+                                       "completed_at": datetime.now(timezone.utc).isoformat()}
                 self.pending, self.step = None, ""
                 await self.async_request_refresh()
 
@@ -418,7 +434,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             finally:
                 self.launching_ps5sd = False
 
-        await self._operation("app_on", "Starting", launch)
+        await self._operation("app_on", "Starting", launch, target_title=title_id or self.client.title_id)
 
     async def async_stop_active_app(self) -> None:
         """Close the active AI title, preserving the console's power state."""

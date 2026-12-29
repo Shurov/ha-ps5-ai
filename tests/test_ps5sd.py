@@ -233,7 +233,7 @@ async def test_dropdown_follows_external_app_changes_and_routes_model_switch():
     assert model.current_option == "FLUX"
     assert coordinator.client.list_models.call_count == 1
 
-    async def run_operation(name, first_step, work):
+    async def run_operation(name, first_step, work, **kwargs):
         await work()
 
     coordinator._operation = run_operation
@@ -537,7 +537,7 @@ async def test_ps5sd_action_defaults_to_its_own_readiness_endpoint(override):
     async def execute(func, *args):
         return func(*args)
 
-    async def operation(name, step, work):
+    async def operation(name, step, work, **kwargs):
         await work()
 
     coordinator = SimpleNamespace(

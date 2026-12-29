@@ -253,7 +253,7 @@ async def test_choosing_a_model_on_a_normal_server_still_switches():
     client.build_app_args_for_model.return_value = "-m\nA.gguf\n"
     client.loaded_model.return_value = "A"
 
-    async def run_operation(name, first, work):
+    async def run_operation(name, first, work, **kwargs):
         await work()
 
     entity.coordinator._operation = run_operation

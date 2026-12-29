@@ -87,7 +87,7 @@ Stopping checks title-specific evidence again before asking websrv to close the 
 | Active app | **App** select | `Off`, `PS5LM`, `PS5SD`; Off requests closure of a detected AI title |
 | Active app | **Model** select | Available models and the currently loaded model when reported |
 | Active app | **Model** sensor | Name of the active loaded model |
-| Active app | **Status** sensor | Console/app/model progress and failures; attributes include `active_app`, `active_title_id`, `loading_model`, `model_family`, `fan_mode` and `last_result` |
+| Active app | **Status** sensor | Console/app/model progress and failures; attributes include `active_app`, `active_title_id`, `loading_model`, `model_family`, `fan_mode`, `last_result` and `last_operation` |
 | Active app | **Active model ready** binary sensor | Active app has a usable model; off for PS5SD standby/auth failures and PS5LM fleet workers |
 | Active app | **Job queue count** sensor | Waiting work: deferred prompt requests in PS5LM (if model metrics enabled), queued asynchronous jobs in PS5SD |
 | PS5LM only | **Server** switch | Legacy start/stop PS5LM, leaving the console awake; hidden by default for new installs |

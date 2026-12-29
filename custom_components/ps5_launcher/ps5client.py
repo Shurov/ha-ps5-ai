@@ -651,6 +651,7 @@ class PS5Client:
 
         A fleet worker has no model API: it is ready when its RPC endpoint accepts a connection. `cancel` ends the wait
         at once, so a stop request does not have to sit out the timeout."""
+        name = "PS5SD" if title == PS5SD_TITLE_ID else "PS5LM"
         if title != PS5SD_TITLE_ID and (fleet := self.fleet_worker(fresh=True)) is not None:
             endpoint = parse_fleet_endpoint(fleet)
             if endpoint is None:
@@ -665,7 +666,7 @@ class PS5Client:
         gone: dict[str, int] = {"console": 0, "app": 0}
         while True:
             if cancel is not None and cancel.is_set():
-                raise PS5Interrupted("the start was cancelled while waiting for PS5LM")
+                raise PS5Interrupted(f"the start was cancelled while waiting for {name}")
             if is_up():
                 return
             now = time.monotonic()
@@ -680,7 +681,7 @@ class PS5Client:
                 alive = self.app_process_alive(title) if state == "ready" else None
                 gone["app"] = gone["app"] + 1 if alive is False else 0
                 if gone["app"] >= 2:
-                    raise PS5Interrupted("PS5LM was closed while the model was loading (another app was started)")
+                    raise PS5Interrupted(f"{name} was closed while the model was loading (another app was started)")
             if cancel is not None:
                 cancel.wait(3)
             else:
@@ -723,6 +724,7 @@ class PS5Client:
 
         `cancel`, once set, ends the launch loop and the wait for the model or worker with PS5Interrupted."""
         title = title_id or self.title_id
+        name = "PS5SD" if title == PS5SD_TITLE_ID else "PS5LM"
         ready = self.ready_url if ready_url is None else ready_url
         say = progress or (lambda message: _LOGGER.debug("%s", message))
         timings: dict[str, float] = {}
@@ -781,9 +783,9 @@ class PS5Client:
                 t_launch = time.monotonic()
                 while not self.app_started(title):
                     if cancel is not None and cancel.is_set():
-                        raise PS5Interrupted("the start was cancelled while launching PS5LM")
+                        raise PS5Interrupted(f"the start was cancelled while launching {name}")
                     if time.monotonic() - t_launch > 150:
-                        raise PS5Error("PS5LM did not start within 150 s (no user signed in? wrong title id?)")
+                        raise PS5Error(f"{name} did not start within 150 s (no user signed in? wrong title id?)")
                     self.launch_once(title)
                     self._wait(lambda: self.app_started(title), LAUNCH_SETTLE, step=2.0)
             finally:
