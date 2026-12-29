@@ -353,12 +353,14 @@ class PS5Client:
     """One PS5 plus the websrv payload that launches apps on it."""
 
     def __init__(self, host: str, regist_key: str, morning: str, title_id: str, web_port: int = 8080, ready_url: str = "", exporter_port: int = 9100,
-                 llm_metrics: bool = True, console_metrics: bool = True) -> None:
+                 llm_metrics: bool = True, console_metrics: bool = True, api_key: str = "") -> None:
         self.host = host
         self.regist_key, self.morning = parse_credentials(regist_key, morning)
         self.title_id = title_id
         self.web_port = web_port
         self.ready_url = ready_url
+        self._api_key = api_key
+        self.auth_denied = False
         self.exporter_port = exporter_port
         self.llm_metrics = llm_metrics
         self.console_metrics = console_metrics
@@ -379,6 +381,35 @@ class PS5Client:
             return err.code
         except (OSError, ValueError):
             return None
+
+    def _model_request(self, url: str, timeout: float, read: bool = False) -> int | str | None:
+        """Send credentials only to the selected endpoint and never follow redirects."""
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {self._api_key}"})
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout) as response:
+                if read and url == f"{self.llama_base}/props":
+                    self.auth_denied = False
+                return response.read().decode(errors="replace") if read else response.status
+        except urllib.error.HTTPError as err:
+            if read and url == f"{self.llama_base}/props":
+                self.auth_denied = err.code in (401, 403)
+            return None if read else err.code
+        except (OSError, ValueError):
+            return None
+
+    def _ready_http(self, url: str, title: str, timeout: float = 4.0) -> int | None:
+        if title != PS5SD_TITLE_ID and url == self.ready_url:
+            result = self._model_request(url, timeout) if self._api_key else self._http(url, timeout=timeout)
+            self.auth_denied = result in (401, 403)
+            return result
+        return self._http(url) if timeout == 4.0 else self._http(url, timeout=timeout)
+
+    def _model_text(self, url: str) -> str | None:
+        return self._model_request(url, 3.0, read=True) if self._api_key else self._get_text(url)
 
     @staticmethod
     def _tcp_open(host: str, port: int, timeout: float = 3.0) -> bool:
@@ -407,7 +438,7 @@ class PS5Client:
         if (fleet := self.fleet_worker()) is not None:
             endpoint = parse_fleet_endpoint(fleet)
             return endpoint is not None and self._tcp_open(*endpoint)
-        return bool(self.ready_url) and self._http(self.ready_url, timeout=3) == 200
+        return bool(self.ready_url) and self._ready_http(self.ready_url, self.title_id, timeout=3) == 200
 
     @property
     def llama_base(self) -> str | None:
@@ -418,7 +449,13 @@ class PS5Client:
     def _get_text(self, url: str, timeout: float = 3.0) -> str | None:
         try:
             with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310
+                if url == f"{self.llama_base}/props":
+                    self.auth_denied = False
                 return response.read().decode(errors="replace")
+        except urllib.error.HTTPError as err:
+            if url == f"{self.llama_base}/props":
+                self.auth_denied = err.code in (401, 403)
+            return None
         except (OSError, ValueError):
             return None
 
@@ -450,7 +487,7 @@ class PS5Client:
                     out["usb_free"] = v
         base = self.llama_base
         if app_running and base and self.llm_metrics:
-            text = self._get_text(f"{base}/metrics")
+            text = self._model_text(f"{base}/metrics")
             if text:
                 m = parse_prometheus(text)
                 # llama.cpp's own tok/s gauges reset on every scrape, so derive the speeds from the running counters
@@ -484,7 +521,7 @@ class PS5Client:
                     if total:
                         out["cache_hit_pct"] = round(100 * out["prompt_cached"] / total, 1)
         if app_running and base:
-            props = self._get_text(f"{base}/props")
+            props = self._model_text(f"{base}/props")
             if props:
                 try:
                     data = json.loads(props)
@@ -659,7 +696,7 @@ class PS5Client:
             is_up: Callable[[], bool] = lambda: self._tcp_open(*endpoint)  # noqa: E731
             waiting_for = f"the fleet worker at {endpoint[0]}:{endpoint[1]} did not accept a connection"
         else:
-            is_up = lambda: self._http(ready) == 200  # noqa: E731
+            is_up = lambda: self._resume_ready(ready, title)  # noqa: E731
             waiting_for = f"{ready} did not answer 200"
         end = time.monotonic() + READY_TIMEOUT
         next_check = time.monotonic() + READY_CHECK_EVERY
@@ -687,6 +724,16 @@ class PS5Client:
             else:
                 time.sleep(3)
 
+    def _resume_ready(self, ready: str, title: str) -> bool:
+        result = self._ready_http(ready, title)
+        if title != PS5SD_TITLE_ID and ready == self.ready_url and result in (401, 403):
+            raise PS5Error("PS5LM authentication failed; check the API key")
+        return result == 200
+
+    def _resume_probe_confirms_app(self, ready: str, title: str) -> bool:
+        result = self._ready_http(ready, title)
+        return result == 200 or (title != PS5SD_TITLE_ID and ready == self.ready_url and result in (401, 403))
+
     def _resume(self, title: str, ready: str, signed_in: threading.Event, sign_in_failures: list[str],
                 cancel: threading.Event | None, say: Callable[[str], None]) -> None:
         """Bring back a PS5LM that rest mode suspended, or launch it once if its sandbox was only left behind.
@@ -710,7 +757,7 @@ class PS5Client:
             signed_in.wait(1.0)
         if not ready or (title != PS5SD_TITLE_ID and self.fleet_worker(fresh=True) is not None):
             return  # nothing to probe: the wait for the model or the worker decides
-        if self._wait(lambda: self._http(ready) == 200, RESUME_SETTLE, step=2.0, stop=cancel):
+        if self._wait(lambda: self._resume_ready(ready, title), RESUME_SETTLE, step=2.0, stop=cancel):
             return
         if cancel is not None and cancel.is_set():
             raise PS5Interrupted(f"the start was cancelled while resuming {name}")
@@ -735,7 +782,7 @@ class PS5Client:
             # With no usable exporter, a sandbox can survive a title change. An unconfirmed title
             # goes through sign-in and the bounded resume probe before we consider relaunching it.
             already_started = (
-                self._http(ready) == 200
+                self._resume_probe_confirms_app(ready, title)
                 or self.app_process_alive(title, title_only=True) is True
                 or (title != PS5SD_TITLE_ID and self.is_ready())
             )
@@ -823,7 +870,7 @@ class PS5Client:
     def loaded_model(self) -> str | None:
         """The model the server reports as loaded, without the .gguf suffix; None when it does not answer."""
         base = self.llama_base
-        props = self._get_text(f"{base}/props") if base else None
+        props = self._model_text(f"{base}/props") if base else None
         if not props:
             return None
         try:

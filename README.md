@@ -25,7 +25,7 @@ One PS5 runs one AI title at a time. Switching titles, stopping an app or enteri
 - Register the console for Remote Play using [chiaki-ng](https://github.com/streetpea/chiaki-ng). On the PS5, enable **Turning On PS5 from Network** (Settings > System > Power Saving > Features Available in Rest Mode) and **Log In to PS5 Automatically** (Settings > Users and Accounts > Login Settings).
 - Home Assistant must be able to reach the console over the local network, including Remote Play discovery/control and the required app/payload ports.
 
-Keep the console on a trusted network. websrv and PS5LM do not authenticate API requests; do not expose them to the Internet. PS5SD supports an optional API key, but its API is accessed by HTTP and should also remain on the trusted network. Do not share Remote Play keys or PS5SD API keys in logs or issue reports.
+Keep the console on a trusted network. websrv does not authenticate API requests. PS5LM v0.13 and later supports an optional API key, disabled by default; configure the same key in the integration options. PS5SD also supports an optional API key. Direct HTTP sends keys without encryption: keep traffic on a trusted LAN or use a certificate-verified HTTPS reverse proxy for the PS5LM API URL. Do not expose these services to the Internet or share keys in logs or issue reports.
 
 ## Installation and upgrades
 
@@ -51,6 +51,7 @@ The upstream integration and this fork both use the same `ps5_launcher` domain. 
 |---|---|
 | PS5LM title ID | `PPSA99575` (`PPSA99581` for PS5LM Plus) |
 | PS5LM API URL | `http://<host>:8081` |
+| PS5LM API key | Empty; supply the key if authentication is enabled in PS5LM |
 | PS5SD API key | Empty; supply a key if authentication is enabled in PS5SD |
 | websrv port | `8080` |
 | ps5-exporter port | `9100` |

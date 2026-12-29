@@ -29,6 +29,7 @@ from .const import (
     CONF_EXPORTER_PORT,
     CONF_LLM_METRICS,
     CONF_MORNING,
+    CONF_PS5LM_API_KEY,
     CONF_PS5SD_API_KEY,
     CONF_READY_URL,
     CONF_REGIST_KEY,
@@ -314,6 +315,8 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         if data.get("app_running"):
             if data.get("worker"):
                 return "Fleet worker ready" if data.get("app_ready") else "Starting the fleet worker"
+            if getattr(self.client, "auth_denied", False):
+                return "PS5LM authentication failed; check API key"
             if self.client.ready_url:
                 return "Model ready" if data.get("app_ready") else "Loading the model"
             return "PS5LM running"
@@ -586,6 +589,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PS5ConfigEntry) -> bool:
         exporter_port=int(options.get(CONF_EXPORTER_PORT, DEFAULT_EXPORTER_PORT)),
         llm_metrics=bool(options.get(CONF_LLM_METRICS, DEFAULT_LLM_METRICS)),
         console_metrics=bool(options.get(CONF_CONSOLE_METRICS, DEFAULT_CONSOLE_METRICS)),
+        api_key=options.get(CONF_PS5LM_API_KEY, ""),
     )
     coordinator = PS5Coordinator(hass, entry, client, int(options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
                                  int(options.get(CONF_CONSOLE_INTERVAL, DEFAULT_CONSOLE_INTERVAL)),

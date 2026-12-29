@@ -18,6 +18,7 @@ from custom_components.ps5_launcher.const import (
     CONF_EXPORTER_PORT,
     CONF_LLM_METRICS,
     CONF_MORNING,
+    CONF_PS5LM_API_KEY,
     CONF_READY_URL,
     CONF_REGIST_KEY,
     CONF_SCAN_INTERVAL,
@@ -66,6 +67,7 @@ async def test_full_setup_prefills_defaults_and_creates_entry(flow):
     assert result["step_id"] == "settings"
     prefilled = defaults(result)
     assert prefilled[CONF_API_URL] == "http://192.0.2.10:8081"
+    assert prefilled[CONF_PS5LM_API_KEY] == ""
     assert prefilled[CONF_TITLE_ID] == "PPSA99575" and prefilled[CONF_WEB_PORT] == 8080 and prefilled[CONF_EXPORTER_PORT] == 9100
     assert prefilled[CONF_SCAN_INTERVAL] == 30 and prefilled[CONF_LLM_METRICS] and prefilled[CONF_CONSOLE_METRICS]
     assert prefilled[CONF_CONSOLE_INTERVAL] == 120
@@ -88,13 +90,16 @@ async def test_options_prefill_from_an_older_entry():
         result = await options_flow.async_step_init()
         prefilled = defaults(result)
         assert prefilled[CONF_API_URL] == "http://192.0.2.10:8081"
+        assert prefilled[CONF_PS5LM_API_KEY] == ""
         assert prefilled[CONF_REGIST_KEY] == REGIST_KEY and prefilled[CONF_MORNING] == MORNING
 
         bad = await options_flow.async_step_init({**SETTINGS, CONF_REGIST_KEY: "x", CONF_MORNING: MORNING})
         assert bad["errors"] == {"base": "invalid_credentials"}
 
-        ok = await options_flow.async_step_init({**SETTINGS, CONF_REGIST_KEY: REGIST_KEY, CONF_MORNING: MORNING})
+        ok = await options_flow.async_step_init({**SETTINGS, CONF_REGIST_KEY: REGIST_KEY, CONF_MORNING: MORNING,
+                                                 CONF_PS5LM_API_KEY: " secret "})
         assert ok["type"] == FlowResultType.CREATE_ENTRY and ok["data"][CONF_SCAN_INTERVAL] == 30
+        assert ok["data"][CONF_PS5LM_API_KEY] == "secret"
 
 
 @pytest.mark.parametrize(
