@@ -7,7 +7,6 @@ import logging
 import math
 import threading
 import time
-from functools import partial
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -139,17 +138,11 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         self._failure_operation: str | None = None
 
     async def _app_state(self) -> tuple[bool | None, bool | None]:
-        """Whether the app runs and whether its model answers. The sandbox folder outlives the app (after a close or a rest
-        mode), so while the model is not answering the process itself is checked too; without that the status stays on
-        "Loading the model" forever after PS5LM has closed. Not checked while the model answers: reading the exporter
-        stalls a running model for seconds."""
+        """Probe the sandbox and readiness without exporter reads during polling."""
         running = await self.hass.async_add_executor_job(self.client.app_running)
-        ready = None
         if running and self.client.ready_url:
-            ready = await self.hass.async_add_executor_job(self.client.is_ready)
-            if not ready and not getattr(self.client, "auth_denied", False) and await self.hass.async_add_executor_job(self.client.app_process_alive) is False:
-                running, ready = False, None
-        return running, ready
+            return running, await self.hass.async_add_executor_job(self.client.is_ready)
+        return running, None
 
     async def _async_update_data(self) -> dict:
         state = await self.hass.async_add_executor_job(self.client.state)
@@ -159,6 +152,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         previous = self.data or {}
         image_jobs = None
         identity = "unknown"
+        ps5lm_denial = None
         if state == "ready":
             # Prefer the last confirmed title before probing the other. In particular this avoids sending
             # PS5LM probes and extra exporter reads during steady-state image generation.
@@ -167,6 +161,9 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
                 ps5sd = await self.hass.async_add_executor_job(self.ps5sd.library)
             if ps5sd is None:
                 running, ready = await self._app_state()
+                reason = getattr(self.client, "denied_reason", None)
+                if running and not ready and isinstance(reason, str):
+                    ps5lm_denial = reason
                 if not ready and not image_first:
                     ps5sd = await self.hass.async_add_executor_job(self.ps5sd.library)
             if ps5sd is not None:
@@ -177,25 +174,9 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             elif ready:
                 identity = "running"
             else:
-                # Only title-specific mounts identify a loading title. A sandbox and a generic
-                # eboot.bin process can both belong to a different, currently running title.
-                image_mount = await self.hass.async_add_executor_job(
-                    partial(self.client.app_process_alive, PS5SD_TITLE_ID, title_only=True)
-                )
-                text_mount = await self.hass.async_add_executor_job(
-                    partial(self.client.app_process_alive, self.client.title_id, title_only=True)
-                )
-                if image_mount is True and text_mount is not True:
-                    identity = "running"
-                    running, ready = False, None
-                elif text_mount is True and image_mount is not True:
-                    identity = "running"
-                    running, ready = True, False
-                elif image_mount is False and text_mount is False:
-                    identity = "absent"
-                    running, ready = False, None
-                else:
-                    running, ready = None, None
+                # A sandbox can outlive its title, and the workload may be active.
+                # Do not read the exporter to decide whether that title is still mounted.
+                running, ready = None, None
             if identity == "running" and running:
                 worker = await self.hass.async_add_executor_job(self.client.fleet_worker) is not None
         elif state == "standby":
@@ -282,7 +263,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             last_confirmed = None
         return {"console": state or "off", "app_running": running, "app_ready": ready, "worker": worker,
                 "metrics": metrics, "ps5sd": ps5sd, "active_app": active, "app_identity": identity,
-                "last_confirmed_app": last_confirmed, "busy": busy}
+                "last_confirmed_app": last_confirmed, "busy": busy, "ps5lm_denial": ps5lm_denial}
 
     # -- what the entities show -------------------------------------------------------------------------------------
     @property
@@ -304,7 +285,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         if console != "ready":
             return "Off or unreachable"
         if data.get("app_identity") == "unknown":
-            return "Active app unknown"
+            return data.get("ps5lm_denial") or "Active app unknown"
         if active is not None and active.name == "PS5SD":
             if active.error:
                 return f"PS5SD: {active.error}"[:255]

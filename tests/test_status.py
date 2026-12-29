@@ -71,8 +71,10 @@ async def _app_state(client):
     return await PS5Coordinator._app_state(fake)
 
 
-async def test_leftover_sandbox_without_a_process_is_not_running():
-    assert await _app_state(_Client(sandbox=True, answers=False, process=False)) == (False, None)
+async def test_sandbox_probe_does_not_read_exporter_when_unready():
+    client = _Client(sandbox=True, answers=False, process=False)
+    assert await _app_state(client) == (True, False)
+    assert client.process_reads == 0
 
 
 async def test_loading_model_with_a_live_process_is_running():

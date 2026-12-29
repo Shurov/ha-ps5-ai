@@ -366,16 +366,15 @@ async def test_identity_survives_timeouts_only_as_stale_and_recovers():
     assert data["app_identity"] == "absent" and data["last_confirmed_app"] is None
 
 
-async def test_loading_title_mount_and_authorization_guard():
+async def test_uncertain_title_does_not_probe_exporter():
     async def execute(func, *args):
         return func(*args)
 
     client = MagicMock()
     client.state.return_value = "ready"
     client.title_id = "PPSA99575"
-    client.console_metrics = False
+    client.console_metrics = True
     client.fetch_metrics.return_value = {}
-    client.app_process_alive.side_effect = lambda title, **kwargs: title == PS5SD_TITLE_ID
     image_client = MagicMock()
     image_client.library.return_value = None
     coordinator = SimpleNamespace(
@@ -384,25 +383,15 @@ async def test_loading_title_mount_and_authorization_guard():
         console_interval=120, _model_last={}, pending=None, switching_to=None, launching_ps5sd=False,
     )
     data = await PS5Coordinator._async_update_data(coordinator)
-    assert data["active_app"].name == "PS5SD" and data["ps5sd"] is None
+    assert data["app_identity"] == "unknown" and data["active_app"] is None
+    assert data["busy"] is None
+    client.app_process_alive.assert_not_called()
+    assert all(call.args[0:3] != (True, False, True) for call in client.fetch_metrics.call_args_list)
     selector = make_select([])
     selector.coordinator.data = data
-    with pytest.raises(HomeAssistantError, match="unavailable"):
-        await selector.async_select_option("Qwen")
-    data["ps5sd"] = PS5SDLibrary(error="Check API key", authorized=False)
-    with pytest.raises(HomeAssistantError, match="unauthorized"):
+    with pytest.raises(HomeAssistantError, match="not confirmed"):
         await selector.async_select_option("Qwen")
     selector.coordinator.client.upload_file.assert_not_called()
-
-    # An external switch to a loading PS5LM is confirmed by its own mount.
-    client.app_process_alive.side_effect = lambda title, **kwargs: title == client.title_id
-    data = await PS5Coordinator._async_update_data(coordinator)
-    assert data["active_app"].name == "PS5LM"
-    assert data["app_running"] is True and data["app_ready"] is False
-    client.app_process_alive.return_value = False
-    client.app_process_alive.side_effect = None
-    data = await PS5Coordinator._async_update_data(coordinator)
-    assert data["active_app"] is None and data["app_identity"] == "absent"
 
 
 def test_ps5sd_launch_does_not_wait_for_a_configured_ps5lm_fleet_worker(monkeypatch):
@@ -711,3 +700,23 @@ async def test_ps5lm_model_wait_rejects_public_health_with_invalid_key():
     with pytest.raises(PS5Error, match="authentication failed"):
         await PS5Coordinator.async_app_on(coordinator, None, None, "model")
     client.loaded_model.assert_called_once()
+
+async def test_polling_auth_denial_preserves_reason_without_exporter():
+    async def execute(func, *args):
+        return func(*args)
+    client = MagicMock()
+    client.state.return_value = "ready"
+    client.console_metrics = True
+    client.denied_reason = "PS5LM authentication failed; check the API key"
+    client.fetch_metrics.return_value = {}
+    image = MagicMock()
+    image.library.return_value = None
+    coordinator = SimpleNamespace(hass=SimpleNamespace(async_add_executor_job=execute), client=client, ps5sd=image,
+                                  _app_state=AsyncMock(return_value=(True, False)), data=None,
+                                  _console_last={}, _console_at=None, console_interval=120, _model_last={},
+                                  pending=None, switching_to=None, launching_ps5sd=False, failure=None)
+    coordinator.data = await PS5Coordinator._async_update_data(coordinator)
+    assert coordinator.data["app_identity"] == "unknown"
+    assert PS5Coordinator.status.fget(coordinator) == client.denied_reason
+    client.app_process_alive.assert_not_called()
+    client.fetch_metrics.assert_called_once_with(True, False, False)
