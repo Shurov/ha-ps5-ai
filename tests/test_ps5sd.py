@@ -694,3 +694,20 @@ def test_ps5sd_base_url(host, base, expected, monkeypatch):
 def test_ps5sd_base_url_rejects_invalid_urls(url):
     with pytest.raises(ValueError):
         PS5SDClient("192.0.2.10", base_url=url)
+
+async def test_ps5lm_model_wait_rejects_public_health_with_invalid_key():
+    async def execute(func, *args):
+        return func(*args)
+    async def operation(name, step, work, **kwargs):
+        await work()
+    client = MagicMock()
+    client.fleet_worker.return_value = None
+    client.loaded_model.return_value = None
+    client.auth_denied = True
+    client.denied_reason = "PS5LM authentication failed; check the API key"
+    coordinator = SimpleNamespace(client=client, ps5sd=MagicMock(), op_lock=MagicMock(),
+                                  cancel_start=MagicMock(), _operation=operation,
+                                  hass=SimpleNamespace(async_add_executor_job=execute), _progress=MagicMock())
+    with pytest.raises(PS5Error, match="authentication failed"):
+        await PS5Coordinator.async_app_on(coordinator, None, None, "model")
+    client.loaded_model.assert_called_once()

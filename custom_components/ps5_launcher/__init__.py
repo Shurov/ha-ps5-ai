@@ -441,10 +441,16 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
                         await self.hass.async_add_executor_job(self.ps5sd.wait_for_model, self.cancel_start)
                     elif await self.hass.async_add_executor_job(self.client.fleet_worker) is not None:
                         raise PS5Error("fleet workers have no local model to wait for")
-                    elif ready_url is not None and ready_url != self.client.ready_url:
-                        await self.hass.async_add_executor_job(
-                            self.client._wait_until_ready, self.client.ready_url, title_id or self.client.title_id, self.cancel_start
-                        )
+                    else:
+                        if ready_url is not None and ready_url != self.client.ready_url:
+                            await self.hass.async_add_executor_job(
+                                self.client._wait_until_ready, self.client.ready_url, title_id or self.client.title_id, self.cancel_start
+                            )
+                        model = await self.hass.async_add_executor_job(self.client.loaded_model)
+                        if self.client.auth_denied:
+                            raise PS5Error(self.client.denied_reason or "PS5LM authentication failed")
+                        if not model:
+                            raise PS5Error("PS5LM did not provide authenticated model information")
             finally:
                 self.launching_ps5sd = False
 
