@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+import voluptuous as vol
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv, entity_platform
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import _LOGGER, PS5ConfigEntry, PS5Coordinator
@@ -19,6 +21,9 @@ from .ps5sd import PS5SDLibrary
 
 async def async_setup_entry(hass: HomeAssistant, entry: PS5ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = entry.runtime_data.coordinator
+    entity_platform.async_get_current_platform().async_register_entity_service(
+        "select_model_id", {vol.Required("model_id"): cv.string}, "async_select_model_id"
+    )
     async_add_entities([PS5AppSelect(coordinator), PS5ModelSelect(coordinator)])
 
 
@@ -122,7 +127,32 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
         attrs = {"status": self.coordinator.status}
         if self.options:
             attrs["available_models"] = self.options
+        data = self.coordinator.data or {}
+        active = data.get("active_app") if data.get("app_identity") != "unknown" else None
+        if active and active.name == "PS5SD" and (image := self._image_library) is not None:
+            attrs["model_id"] = f"ps5sd:{image.loaded}" if active.model and image.loaded else None
+            attrs["model_ids"] = {label: f"ps5sd:{model_id}" for label, model_id in image.models.items()}
+        elif active and active.name == "PS5LM":
+            attrs["model_id"] = f"ps5lm:{active.model}" if active.model else None
+            attrs["model_ids"] = {label: f"ps5lm:{label}" for label in self._model_list}
         return attrs
+
+    async def async_select_model_id(self, model_id: str) -> None:
+        """Select a model by backend and stable backend ID, independent of its label."""
+        data = self.coordinator.data or {}
+        active = data.get("active_app") if data.get("app_identity") != "unknown" else None
+        backend, separator, identifier = model_id.partition(":")
+        if not separator or not identifier or not active or backend != active.name.lower():
+            raise HomeAssistantError("Model ID must identify a model on the confirmed active backend")
+        if backend == "ps5sd" and (image := self._image_library) is not None:
+            label = next((label for label, value in image.models.items() if value == identifier), None)
+        elif backend == "ps5lm":
+            label = identifier if identifier in self._model_list else None
+        else:
+            label = None
+        if label is None:
+            raise HomeAssistantError(f"{model_id} is not a loadable model")
+        await self.async_select_option(label)
 
     async def async_select_option(self, option: str) -> None:
         """Switch a model through the API of the active app."""

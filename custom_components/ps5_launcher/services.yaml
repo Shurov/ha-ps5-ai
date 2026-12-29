@@ -47,3 +47,18 @@ stop_app:
   description: Stop PS5LM. The console stays on.
   fields:
     config_entry_id: *entry
+select_model_id:
+  name: Select model by ID
+  description: Select a loadable model on the active backend using its qualified ID.
+  target:
+    entity:
+      integration: ps5_launcher
+      domain: select
+  fields:
+    model_id:
+      name: Model ID
+      description: A qualified ID from the model selector's model_ids attribute.
+      required: true
+      example: "ps5sd:flux"
+      selector:
+        text:

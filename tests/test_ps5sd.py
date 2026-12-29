@@ -58,6 +58,54 @@ def test_locked_api_still_identifies_ps5sd(monkeypatch):
     assert "API key" in library.error
 
 
+def test_library_labels_survive_generated_collisions_and_missing_loaded(monkeypatch):
+    client = PS5SDClient("192.0.2.10")
+    payload = {"loaded": "gone", "models": [
+        {"id": "one", "name": "Same"}, {"id": "two", "name": "Same"},
+        {"id": "three", "name": "Same (one)"},
+        {"id": "four", "name": "Same (one) [2]"},
+        {"id": "five", "name": "gone"}, {"id": "six", "name": "模型"},
+        {"id": "bad", "missing": ["file"]}, {"id": "part", "kind": "part"},
+        {"id": "no", "format": {"loads": False}},
+    ]}
+    monkeypatch.setattr(client, "_request", lambda path: payload)
+    library = client.library()
+    assert set(library.models.values()) == {"one", "two", "three", "four", "five", "six"}
+    assert len(library.models) == 6
+    assert library.models["Same (one) [3]"] == "one"
+    assert library.loaded_label == "gone" and "gone" not in library.models
+    assert library.models["模型"] == "six"
+    payload["models"].reverse()
+    assert client.library().models == library.models
+
+
+async def test_qualified_id_action_survives_rename_and_distinguishes_backends():
+    model = make_select([])
+    coordinator = model.coordinator
+    coordinator.data = {"active_app": ActiveApp("PS5SD", PS5SD_TITLE_ID, "New name"),
+                        "ps5sd": PS5SDLibrary({"New name": "same"}, "same")}
+    model._model_list = ["same"]
+    model.async_select_option = AsyncMock()
+    assert model.extra_state_attributes["model_id"] == "ps5sd:same"
+    assert model.extra_state_attributes["model_ids"] == {"New name": "ps5sd:same"}
+    await model.async_select_model_id("ps5sd:same")
+    model.async_select_option.assert_awaited_once_with("New name")
+    with pytest.raises(HomeAssistantError):
+        await model.async_select_model_id("ps5lm:same")
+    coordinator.data["active_app"] = ActiveApp("PS5SD", PS5SD_TITLE_ID, "missing")
+    coordinator.data["ps5sd"] = PS5SDLibrary({"New name": "same"}, "missing")
+    assert model.extra_state_attributes["model_id"] == "ps5sd:missing"
+    assert "missing" in model.options
+    with pytest.raises(HomeAssistantError):
+        await model.async_select_model_id("ps5sd:missing")
+    coordinator.data = {"active_app": ActiveApp("PS5LM", "PPSA99575", "same")}
+    assert model.extra_state_attributes["model_id"] == "ps5lm:same"
+    await model.async_select_model_id("ps5lm:same")
+    model.async_select_option.assert_awaited_with("same")
+    with pytest.raises(HomeAssistantError):
+        await model.async_select_model_id("ps5sd:same")
+
+
 @pytest.mark.parametrize(("load", "expected"), [(0, False), (0.5, True), (None, None), (-1, None), (True, None)])
 def test_activity_reads_job_load(monkeypatch, load, expected):
     client = PS5SDClient("192.0.2.10")

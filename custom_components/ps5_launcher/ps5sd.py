@@ -98,17 +98,34 @@ class PS5SDClient:
         entries = [
             (model.get("name") or model["id"], model["id"])
             for model in data["models"]
-            if isinstance(model, dict) and model.get("id")
+            if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+            and (not model.get("name") or isinstance(model["name"], str))
             and (model["id"] == loaded or not model.get("missing"))
             and model.get("kind") != "part"
             and not model.get("part")
             and (model.get("format") or {}).get("loads") is not False
         ]
+        # Reserve literal names and the fallback for a loaded ID absent from the library.
+        # Generated labels must not shadow either, including adversarial names.
+        entries = sorted(entries, key=lambda entry: (entry[0].casefold(), entry[0], entry[1]))
+        entries = list({model_id: (name, model_id) for name, model_id in reversed(entries)}.values())
+        entries.sort(key=lambda entry: (entry[0].casefold(), entry[0], entry[1]))
         names = Counter(name for name, _ in entries)
-        models = {
-            (name if names[name] == 1 else f"{name} ({model_id})"): model_id
-            for name, model_id in sorted(entries, key=lambda entry: (entry[0].casefold(), entry[1]))
-        }
+        reserved = set(names)
+        missing_loaded = isinstance(loaded, str) and loaded not in {model_id for _, model_id in entries}
+        if missing_loaded:
+            reserved.add(loaded)
+        models = {}
+        for name, model_id in entries:
+            label = name
+            if names[name] > 1 or (missing_loaded and name == loaded):
+                base = f"{name} ({model_id})"
+                label = base
+                suffix = 2
+                while label in reserved or label in models:
+                    label = f"{base} [{suffix}]"
+                    suffix += 1
+            models[label] = model_id
         error = data.get("load_error")
         message = error.get("message") if isinstance(error, dict) else None
         family = next(
