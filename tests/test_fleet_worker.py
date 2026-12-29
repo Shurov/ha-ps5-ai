@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.ps5_launcher import PS5Coordinator
+from custom_components.ps5_launcher import ActiveApp, PS5Coordinator
 from custom_components.ps5_launcher import ps5client
 from custom_components.ps5_launcher.binary_sensor import PS5AppReady
 from custom_components.ps5_launcher.ps5client import PS5Error, PS5Interrupted, parse_fleet_endpoint
@@ -233,6 +233,7 @@ async def test_choosing_a_model_on_a_fleet_worker_is_refused_before_anything_is_
 
     entity = make_select([["A", "B"]])
     entity._model_list = ["A", "B"]
+    entity.coordinator.data = {"active_app": ActiveApp("PS5LM", "PPSA99575"), "app_identity": "running"}
     entity.coordinator.client.fleet_worker.return_value = WORKER_FILE
     with pytest.raises(HomeAssistantError, match="fleet worker"):
         await entity.async_select_option("A")
@@ -246,6 +247,7 @@ async def test_choosing_a_model_on_a_normal_server_still_switches():
 
     entity = make_select([["A", "B"]])
     entity._model_list = ["A", "B"]
+    entity.coordinator.data = {"active_app": ActiveApp("PS5LM", "PPSA99575"), "app_identity": "running"}
     client = entity.coordinator.client
     client.fleet_worker.return_value = None
     client.build_app_args_for_model.return_value = "-m\nA.gguf\n"
