@@ -56,7 +56,7 @@ METRICS: tuple[PS5MetricDescription, ...] = (
                          native_unit_of_measurement=UnitOfTemperature.CELSIUS, state_class=SensorStateClass.MEASUREMENT),
     PS5MetricDescription(key="soc_power_w", name="SoC power", device_class=SensorDeviceClass.POWER,
                          native_unit_of_measurement=UnitOfPower.WATT, state_class=SensorStateClass.MEASUREMENT),
-    PS5MetricDescription(key="fan_pct", name="Fan speed", icon="mdi:fan", native_unit_of_measurement=PERCENTAGE,
+    PS5MetricDescription(key="fan_pct", name="Fan duty cycle", icon="mdi:fan", native_unit_of_measurement=PERCENTAGE,
                          state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=0),
     PS5MetricDescription(key="app_memory", name="PS5LM memory", device_class=SensorDeviceClass.DATA_SIZE,
                          native_unit_of_measurement=UnitOfInformation.BYTES, suggested_unit_of_measurement=UnitOfInformation.GIGABYTES,

@@ -734,3 +734,35 @@ async def test_polling_auth_denial_preserves_reason_without_exporter():
     assert PS5Coordinator.status.fget(coordinator) == client.denied_reason
     client.app_process_alive.assert_not_called()
     client.fetch_metrics.assert_called_once_with(True, False, False)
+
+async def test_console_telemetry_retention_and_reset_on_standby():
+    """Skipped scrapes keep prior values; standby clears them and their scrape time."""
+    async def execute(func, *args):
+        return func(*args)
+
+    client = MagicMock()
+    client.state.return_value = "ready"
+    client.title_id = "PPSA99575"
+    client.fleet_worker.return_value = None
+    client.console_metrics = True
+    client.fetch_metrics.side_effect = lambda ready, running, scrape: (
+        {"cpu_temp": 45} if scrape else {"requests_active": 0}
+    )
+    image = MagicMock()
+    image.library.return_value = None
+    coordinator = SimpleNamespace(
+        hass=SimpleNamespace(async_add_executor_job=execute), client=client, ps5sd=image,
+        _app_state=AsyncMock(return_value=(True, True)), data=None, _console_last={}, _console_at=None,
+        console_interval=120, _model_last={}, pending=None, switching_to=None, launching_ps5sd=False,
+    )
+    coordinator.data = await PS5Coordinator._async_update_data(coordinator)
+    observed = coordinator.data["console_scrape_attempted_at"]
+    assert observed is not None and coordinator.data["metrics"]["cpu_temp"] == 45
+    client.fetch_metrics.side_effect = lambda ready, running, scrape: {"requests_active": 1}
+    coordinator.data = await PS5Coordinator._async_update_data(coordinator)
+    assert coordinator.data["console_scrape_attempted_at"] == observed
+    assert coordinator.data["metrics"]["cpu_temp"] == 45
+    client.state.return_value = "standby"
+    coordinator.data = await PS5Coordinator._async_update_data(coordinator)
+    assert coordinator.data["console_scrape_attempted_at"] is None
+    assert "cpu_temp" not in coordinator.data["metrics"]

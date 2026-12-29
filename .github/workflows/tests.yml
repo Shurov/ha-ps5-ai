@@ -51,3 +51,18 @@ jobs:
           fail_ci_if_error: false
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  lifecycle:
+    name: Home Assistant lifecycle (HA 2026.10.4)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install lifecycle test dependencies
+        run: python -m pip install pytest-homeassistant-custom-component==0.13.375
+      - name: Run lifecycle tests
+        run: python -m pytest lifecycle_tests/ -v --tb=short

@@ -97,7 +97,7 @@ Stopping checks title-specific evidence again before asking websrv to close the 
 | PS5LM only | **Server** switch | Legacy start/stop PS5LM, leaving the console awake; hidden by default for new installs |
 | PS5LM only | **Model ready** binary sensor | PS5LM model health; off for a fleet worker |
 | PS5LM only | Model metrics | Context size, generation/prompt speed, active/queued requests, token counters, cache hit rate |
-| Console | Hardware metrics | CPU and hottest SoC temperature, fan duty cycle (Fan speed), SoC power, PS5LM memory, uptime, internal and USB free space where reported |
+| Console | Hardware metrics | CPU and hottest SoC temperature, fan duty cycle (percentage of duty, not measured RPM), SoC power, PS5LM memory, uptime, internal and USB free space where reported |
 
 The legacy Server switch and Model ready binary sensor remain available for older PS5LM automations; do not use them to control PS5SD. Hide the Server switch in its entity settings if you prefer the unified App selector.
 
@@ -105,7 +105,7 @@ Job queue count does not include work already running. A count of zero does **no
 
 The **Busy** binary sensor combines PS5SD's asynchronous job list with its one-second job-load sample, or uses PS5LM's current active request count. It is unavailable when activity cannot be determined. **Active job count** is available for PS5LM when its request metrics are available; PS5SD does not expose a total that includes synchronous requests. PS5SD's load is a delayed sample, and polling is not atomic with a new request: neither an idle reading nor an empty queue guarantees that it is safe to stop the console. Expensive exporter reads are skipped during known activity or when activity is unknown; PS5SD's own console readings continue to update when console telemetry is enabled.
 
-Console metrics are polled at the configured interval; when enabled, PS5SD can supplement temperature and fan readings. Start, model switching, and Off may read the exporter to confirm title mounts even when regular console telemetry is disabled; these explicit control operations can still stall inference. SoC power is the exporter’s total-watts metric (SoC and memory, not wall power). Some metric fields can be unavailable or retain a previous reading until the next applicable scan.
+Console metrics are polled at the configured interval; when enabled, PS5SD can supplement temperature and fan readings. Start, model switching, and Off may read the exporter to confirm title mounts even when regular console telemetry is disabled; these explicit control operations can still stall inference. SoC power is the exporter’s total-watts metric (SoC and memory, not wall power). Some metric fields can be unavailable or retain a previous reading until the next applicable scan. The Fan duty cycle sensor retains the existing `fan_pct` unique ID; its percentage is a commanded duty ratio, not a measured fan speed in RPM.
 
 ## Actions for automations
 
@@ -291,7 +291,7 @@ PS5LM v0.11 can run as an RPC worker for another machine's llama.cpp (see the [f
 - Console exporter reads can stall inference briefly. Keep the console metric interval conservative. The integration attempts to avoid reads while work is detected, but not all active jobs are visible to it.
 - A console that was fully powered off needs the jailbreak (e.g. etaHEN) and websrv loaded again. Never use a power-cutting smart plug to stop inference or enter rest mode.
 - Upstream [PS5LM HA](https://github.com/phoinixgrr/ps5lm_ha) reports hardware testing with PS5LM 0.9.1, websrv 0.34, filemanager 1.12, ps5-exporter 0.2.0, a CFI-1216A console and Home Assistant 2026.10. Those are upstream results, not a hardware certification of this fork.
-- The fork tests use mocked console endpoints. PS5SD's documented API contract was reviewed against [PS5SD 1.12.1](https://github.com/Darkatek7/PS5SD/blob/e504a2c/docs/API.md); the earliest compatible PS5SD version and an end-to-end hardware compatibility matrix have not been established. If reporting a problem, include the integration, HA, PS5LM/PS5SD, websrv, filemanager and exporter versions relevant to your setup, and redact credentials.
+- The automated fork tests use simulated console endpoints and synthetic payload fixtures; no PS5SD or PS5LM console app version has been verified by those tests on physical hardware. PS5SD's documented API contract was reviewed against [PS5SD 1.12.1](https://github.com/Darkatek7/PS5SD/blob/e504a2c/docs/API.md); the earliest compatible PS5SD version and an end-to-end hardware compatibility matrix have not been established. If reporting a problem, include the integration, HA, PS5LM/PS5SD, websrv, filemanager and exporter versions relevant to your setup, and redact credentials.
 
 ## Releases and development
 
@@ -299,7 +299,20 @@ The fork follows stable releases of the upstream **PS5LM Home Assistant integrat
 
 Fork version numbers use `upstream-major.minor.patch.fork-revision`. Upstream merges retain the fork revision: `0.3.8.2` becomes `0.3.9.2`. To publish additional fork changes, run the sync workflow manually with a higher **Fork revision**. Use **Test current fork** (`test_current`) to test the fork tip even when there is no new upstream release. Do not hand-push release tags; use the tested-candidate workflow to publish.
 
-The test suite can be run with `python -m pip install -r requirements_test.txt` and `python -m pytest` in a development environment compatible with the selected HA release. CI checks the minimum and current HA versions; hardware tests remain separate.
+### Manual hardware smoke checklist
+
+Run this separately from automated tests on a console you can recover. Record the date, integration commit or release, Home Assistant version, PS5 firmware, PS5LM and PS5SD versions, and websrv, filemanager and exporter versions. Record each step as pass, fail, or not tested with observed behavior and sanitized logs; never include API keys or Remote Play credentials. No hardware run is implied by the checklist or synthetic fixtures.
+
+- [ ] Put the console into rest mode and wake it. Confirm the power and status entities follow the console.
+- [ ] Start PS5LM, switch to PS5SD and then back to PS5LM. Confirm the active app, model and readiness entities after each transition.
+- [ ] Configure an invalid API key, confirm the authentication error and recovery after restoring the correct key.
+- [ ] Trigger a model load failure and confirm it is reported, then successfully load a valid model.
+- [ ] Start a workload, observe busy/queue telemetry, request stop, and verify the actual console and application state. An idle sample does not guarantee no work is in flight.
+- [ ] Change the active game or app externally with the controller and verify Home Assistant eventually reflects the observed state.
+
+Results: no versioned physical-console smoke run is recorded here yet. Add dated results with the versions above after an actual run.
+
+The test suite can be run with `python -m pip install -r requirements_test.txt` and `python -m pytest` in a development environment compatible with the selected HA release. CI checks the minimum and current HA versions and runs lifecycle tests separately on HA 2026.10.4 using the pinned Home Assistant test fixture. Hardware tests remain separate. On Linux, run those lifecycle tests in a separate Python 3.14 environment after installing `pytest-homeassistant-custom-component==0.13.375` with `python -m pytest lifecycle_tests/`.
 
 ## Credits and license
 

@@ -491,7 +491,7 @@ class PS5Client:
                     out["cpu_temp"] = v
                 if temps:
                     out["soc_temp_max"] = max(temps)
-                if (v := first(m, "ps5_fan_duty_ratio")) is not None:
+                if (v := first(m, "ps5_fan_duty_ratio")) is not None and 0 <= v <= 1:
                     out["fan_pct"] = round(v * 100, 1)
                 if (v := first(m, "ps5_power_watts")) is not None and math.isfinite(v) and v >= 0:
                     out["soc_power_w"] = v

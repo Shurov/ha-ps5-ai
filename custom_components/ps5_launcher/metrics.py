@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 _LINE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(.*)\})?\s+(\S+)')
@@ -21,6 +22,8 @@ def parse_prometheus(text: str) -> dict[str, list[tuple[dict[str, str], float]]]
         try:
             value = float(raw_value)
         except ValueError:
+            continue
+        if not math.isfinite(value):
             continue
         labels = {k: v for k, v in _LABEL.findall(raw_labels)} if raw_labels else {}
         out.setdefault(name, []).append((labels, value))

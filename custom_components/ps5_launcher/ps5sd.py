@@ -119,6 +119,7 @@ class PS5SDClient:
             and (model["id"] == loaded or not model.get("missing"))
             and model.get("kind") != "part"
             and not model.get("part")
+            and (model.get("format") is None or isinstance(model.get("format"), dict))
             and (model.get("format") or {}).get("loads") is not False
         ]
         # Reserve literal names and the fallback for a loaded ID absent from the library.
@@ -213,7 +214,8 @@ class PS5SDClient:
                 ("fan", "fan_pct", 100),
             ):
                 value = now.get(source)
-                if type(value) in (float, int) and math.isfinite(value):
+                if (type(value) in (float, int) and math.isfinite(value)
+                        and (source != "fan" or 0 <= value <= 1)):
                     metrics[key] = round(value * scale, 1)
         fan = data.get("fan_control")
         if isinstance(fan, dict) and isinstance(fan.get("mode"), str):

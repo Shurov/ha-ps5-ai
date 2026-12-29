@@ -1,0 +1,1 @@
+{"loaded":"flux","active":"flux","switching":false,"models":[{"id":"flux","name":"FLUX","family":"flux","format":{"loads":true}},{"id":"missing","missing":["vae"]},{"id":"encoder","kind":"part"}]}
