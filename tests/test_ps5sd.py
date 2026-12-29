@@ -140,6 +140,8 @@ async def test_workload_detection_and_exporter_gating():
         return coordinator.data
 
     data = await poll()
+    assert data["observed_at"].utcoffset().total_seconds() == 0
+    assert data["console_scrape_attempted_at"] is None
     assert data["busy"] is True and data["metrics"]["active_job_count"] == 1
     assert data["metrics"]["job_queue_count"] == 0
     client.fetch_metrics.assert_called_once_with(True, True, False)
@@ -148,6 +150,7 @@ async def test_workload_detection_and_exporter_gating():
     client.fetch_metrics.assert_called_once_with(True, True, False)
     client.current_metrics = {"requests_active": 0}
     assert (await poll())["busy"] is False
+    assert coordinator.data["console_scrape_attempted_at"] is not None
     assert client.fetch_metrics.call_args_list[-1].args == (True, False, True)
 
     image.library.return_value = PS5SDLibrary({"FLUX": "flux"}, "flux")
@@ -557,6 +560,8 @@ async def test_shared_sensors_follow_text_image_off_and_back_without_stale_readi
     coordinator._app_state.return_value = False, None
     data = await poll()
     assert data["active_app"] is None
+    assert data["app_identity"] == "unknown"
+    assert data["last_confirmed_app"] == "PS5SD"
     assert "model" not in data["metrics"] and "job_queue_count" not in data["metrics"]
     assert "fan_mode" not in data["metrics"]
     assert data["metrics"]["cpu_temp"] == 42.0
@@ -567,6 +572,15 @@ async def test_shared_sensors_follow_text_image_off_and_back_without_stale_readi
     assert data["active_app"].name == "PS5LM"
     assert data["metrics"]["model"] == "Qwen"
     assert data["metrics"]["job_queue_count"] == 0
+
+    client.state.return_value = "standby"
+    data = await poll()
+    assert data["console_reachable"] is True
+    assert data["app_identity"] == "absent" and data["active_app"] is None
+    assert data["last_confirmed_app"] is None
+    client.state.return_value = None
+    data = await poll()
+    assert data["console_reachable"] is None and data["app_identity"] == "unknown"
 
 
 @pytest.mark.parametrize("override", [None, "", "http://example.test/ready"])

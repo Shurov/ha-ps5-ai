@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
@@ -52,9 +51,10 @@ from .const import (
     SERVICE_STOP_APP,
     SERVICE_WAKE,
 )
+from .backends import ActiveApp, PS5LMBackend, PS5SDBackend
 from .metrics import model_metrics_to_show
 from .ps5client import PS5Client, PS5Error, PS5Interrupted, should_scrape_console
-from .ps5sd import PS5SDClient
+from .ps5sd import PS5SDClient, PS5SDLibrary
 
 CONSOLE_KEYS = (
     "cpu_temp", "soc_temp_max", "fan_pct", "uptime_s", "app_memory",
@@ -62,20 +62,39 @@ CONSOLE_KEYS = (
 )
 
 
-@dataclass(frozen=True)
-class ActiveApp:
-    """The confirmed app and model state shared by the controls and sensors."""
+class ObservedSnapshot(TypedDict):
+    """One poll's observations, distinct from requested operations.
+
+    A missing or unreachable title is unknown, not necessarily stopped. Cached
+    console exporter scrape attempts retain their own monotonic timestamp,
+    separate from this poll; a scrape can still fail or return no metrics.
+    """
+
+    console: str
+    console_reachable: bool | None
+    app_running: bool | None
+    app_ready: bool | None
+    worker: bool
+    metrics: dict[str, Any]
+    ps5sd: PS5SDLibrary | None
+    active_app: ActiveApp | None
+    app_identity: Literal["running", "absent", "unknown"]
+    last_confirmed_app: str | None
+    busy: bool | None
+    ps5lm_denial: str | None
+    observed_at: datetime
+    console_scrape_attempted_at: float | None
+
+
+class OperationOutcome(TypedDict):
+    """The result of a request; it is not evidence of observed state."""
 
     name: str
-    title_id: str
-    model: str | None = None
-    model_ready: bool = False
-    loading_model: str | None = None
-    queue_count: int | None = None
-    model_family: str | None = None
-    standby: bool = False
-    switching: bool = False
-    error: str | None = None
+    outcome: str
+    target_title: str | None
+    target_model: str | None
+    error: str | None
+    completed_at: str
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -110,7 +129,7 @@ CANCEL_WAIT = 20  # seconds a stop request waits for a start it cancelled to win
 REFRESH_ON = {"console awake", "app launched", "signed in via Remote Play", "done"}
 
 
-class PS5Coordinator(DataUpdateCoordinator[dict]):
+class PS5Coordinator(DataUpdateCoordinator[ObservedSnapshot]):
     """Polls the console, and runs one operation at a time (wake, rest mode, start app, stop app)."""
 
     config_entry: ConfigEntry
@@ -133,7 +152,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         self.pending: str | None = None  # console_on, console_off, app_on, app_off while an operation runs
         self.step: str = ""
         self.last_result: str | None = None
-        self.last_operation: dict[str, Any] | None = None
+        self.last_operation: OperationOutcome | None = None
         self.failure: tuple[str, float] | None = None  # (reason, when) of the last failed operation, shown in Status for a while
         self._failure_operation: str | None = None
 
@@ -144,28 +163,31 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             return running, await self.hass.async_add_executor_job(self.client.is_ready)
         return running, None
 
-    async def _async_update_data(self) -> dict:
+    async def _async_update_data(self) -> ObservedSnapshot:
+        text_backend = PS5LMBackend(self)
+        image_backend = PS5SDBackend(self)
         state = await self.hass.async_add_executor_job(self.client.state)
         running = ready = None
         worker = False
         ps5sd = None
         previous = self.data or {}
         image_jobs = None
-        identity = "unknown"
+        identity: Literal["running", "absent", "unknown"] = "unknown"
         ps5lm_denial = None
         if state == "ready":
             # Prefer the last confirmed title before probing the other. In particular this avoids sending
             # PS5LM probes and extra exporter reads during steady-state image generation.
             image_first = previous.get("ps5sd") is not None
             if image_first:
-                ps5sd = await self.hass.async_add_executor_job(self.ps5sd.library)
+                ps5sd = (await image_backend.probe()).library
             if ps5sd is None:
-                running, ready = await self._app_state()
+                probe = await text_backend.probe()
+                running, ready = probe.running, probe.ready
                 reason = getattr(self.client, "denied_reason", None)
                 if running and not ready and isinstance(reason, str):
                     ps5lm_denial = reason
                 if not ready and not image_first:
-                    ps5sd = await self.hass.async_add_executor_job(self.ps5sd.library)
+                    ps5sd = (await image_backend.probe()).library
             if ps5sd is not None:
                 running, ready = False, None
                 identity = "running"
@@ -190,16 +212,11 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         active_count = None
         image_console = {}
         if ps5sd is not None and ps5sd.authorized:
-            image_busy, image_console = await self.hass.async_add_executor_job(self.ps5sd.activity)
-            if (image_jobs is not None and image_jobs[1] > 0) or image_busy is True:
-                busy = True
-            elif image_jobs is not None and image_busy is False and not ps5sd.switching:
-                busy = False
+            workload = await image_backend.workload(fresh, library=ps5sd, jobs=image_jobs)
+            busy, image_console = workload.busy, workload.console_metrics or {}
         elif ps5sd is None and identity == "running" and running and ready and not worker:
-            count = fresh.get("requests_active")
-            if type(count) in (int, float) and math.isfinite(count) and count >= 0 and count == int(count):
-                active_count = int(count)
-                busy = active_count > 0
+            workload = await text_backend.workload(fresh, ready=ready, worker=worker)
+            busy, active_count = workload.busy, workload.active_count
         elif identity == "absent" and state == "ready":
             busy = False
         scrape = (state == "ready" and self.client.console_metrics and busy is False
@@ -235,22 +252,9 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
 
         active = None
         if ps5sd is not None:
-            loaded = None if ps5sd.switching or ps5sd.standby else ps5sd.loaded_label
-            active = ActiveApp(
-                "PS5SD", PS5SD_TITLE_ID, loaded, bool(loaded and ps5sd.authorized),
-                loading_model=ps5sd.label_for(ps5sd.active) if ps5sd.switching else None,
-                queue_count=image_jobs[0] if image_jobs is not None else None,
-                model_family=ps5sd.family if loaded else None,
-                standby=ps5sd.standby, switching=ps5sd.switching, error=ps5sd.error,
-            )
+            active = image_backend.observed_app(ps5sd, image_jobs)
         elif identity == "running" and running:
-            model_ready = bool(ready and not worker)
-            queued = text_metrics.get("requests_queued")
-            active = ActiveApp(
-                "PS5LM", self.client.title_id, fresh.get("model") if model_ready else None, model_ready,
-                loading_model=self.switching_to if not model_ready else None,
-                queue_count=int(queued) if model_ready and isinstance(queued, (int, float)) and math.isfinite(queued) and queued >= 0 else None,
-            )
+            active = text_backend.observed_app(ready, worker, fresh, self.switching_to)
         elif identity == "running":
             active = ActiveApp("PS5SD", PS5SD_TITLE_ID)
         if active is not None:
@@ -261,9 +265,11 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         last_confirmed = active.name if active else previous.get("last_confirmed_app")
         if identity == "absent":
             last_confirmed = None
-        return {"console": state or "off", "app_running": running, "app_ready": ready, "worker": worker,
+        return {"console": state or "off", "console_reachable": True if state in ("ready", "standby") else None,
+                "app_running": running, "app_ready": ready, "worker": worker,
                 "metrics": metrics, "ps5sd": ps5sd, "active_app": active, "app_identity": identity,
-                "last_confirmed_app": last_confirmed, "busy": busy, "ps5lm_denial": ps5lm_denial}
+                "last_confirmed_app": last_confirmed, "busy": busy, "ps5lm_denial": ps5lm_denial,
+                "observed_at": datetime.now(timezone.utc), "console_scrape_attempted_at": self._console_at}
 
     # -- what the entities show -------------------------------------------------------------------------------------
     @property

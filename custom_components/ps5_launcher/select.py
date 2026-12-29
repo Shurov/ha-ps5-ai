@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 import voluptuous as vol
 
@@ -13,9 +12,9 @@ from homeassistant.helpers import config_validation as cv, entity_platform
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import _LOGGER, PS5ConfigEntry, PS5Coordinator
+from .backends import PS5LMBackend, PS5SDBackend
 from .const import PS5SD_TITLE_ID
 from .entity import PS5Entity
-from .ps5client import ARGS_DIR, ARGS_NAME, PS5Error
 from .ps5sd import PS5SDLibrary
 
 
@@ -83,7 +82,8 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
 
     async def _async_load_models(self) -> None:
         try:
-            models = await self.hass.async_add_executor_job(self.coordinator.client.list_models)
+            library = await PS5LMBackend(self.coordinator, self.hass).model_library()
+            models = list(library) if library else []
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Could not list the models on the console")
             models = []
@@ -160,81 +160,12 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
         active = data.get("active_app")
         if data.get("app_identity") == "unknown" or active is None:
             raise HomeAssistantError("The active app is not confirmed; try again after it is detected")
-        if (image := self._image_library) is None:
-            if active.name != "PS5LM":
-                raise HomeAssistantError("PS5SD model information is unavailable")
-            await self._async_select_llm(option)
-            return
-        if active.name != "PS5SD" or not image.authorized:
-            raise HomeAssistantError("PS5SD model information is unavailable or unauthorized")
-        if image.switching:
-            raise HomeAssistantError("PS5SD is already loading a model")
-        if option not in image.models:
-            raise HomeAssistantError(f"{option} is not a loadable PS5SD model")
-        async def switch_image() -> None:
-            cancel = self.coordinator.cancel_model_switch
-            cancel.clear()
-            task = asyncio.ensure_future(self.hass.async_add_executor_job(
-                self.coordinator.ps5sd.switch_model, image.models[option], cancel
-            ))
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                cancel.set()
-                try:
-                    await asyncio.shield(task)
-                except PS5Error:
-                    pass
-                raise
-
-        await self.coordinator._operation("ps5sd model switch", f"Switching PS5SD to {option}", switch_image,
-                                          target_title=PS5SD_TITLE_ID, target_model=option)
-
-    async def _async_select_llm(self, option: str) -> None:
-        """Switch PS5LM to `option` (a model name without .gguf).
-
-        app-args.txt is the command line PS5LM reads when it starts, so the switch writes it and restarts the app:
-        the model cannot be swapped in place, because unloading leaves most of its memory held.
-        """
-        if option not in self._model_list:
-            raise HomeAssistantError(f"{option} is not one of the models on the console")
-        if not self.coordinator.console_is_on():
-            raise HomeAssistantError("The console is off or unreachable")
-
-        client = self.coordinator.client
-        # A fleet worker serves no model of its own, so there is nothing to switch: writing app-args.txt and restarting
-        # would only report a start that loads nothing.
-        if await self.hass.async_add_executor_job(client.fleet_worker, True) is not None:
-            raise HomeAssistantError(
-                "PS5LM is set up as a fleet worker (fleet-worker.txt on the console), so it serves no model of its own. "
-                "Delete that file and restart PS5LM to choose a model here."
-            )
-        file_name = f"{option}.gguf"
-
-        async def switch() -> None:
-            # Named here so the Model sensor and this dropdown show what is loading, not what was unloaded.
-            self.coordinator.switching_to = option
-            text = await self.hass.async_add_executor_job(client.build_app_args_for_model, file_name, None)
-            if not text:
-                raise HomeAssistantError(f"Could not build the arguments for {option}")
-            # Written through the file manager, which answers whether or not PS5LM is running.
-            try:
-                await self.hass.async_add_executor_job(client.upload_file, ARGS_DIR, ARGS_NAME, text)
-            except PS5Error as err:
-                raise HomeAssistantError(f"Could not write {ARGS_NAME} on the console: {err}") from err
-
-            self.coordinator._progress("stopping PS5LM")
-            await self.hass.async_add_executor_job(client.stop_app)
-            self.coordinator._progress(f"starting PS5LM with {option}")
-            await self.hass.async_add_executor_job(client.start, None, client.ready_url, self.coordinator._progress)
-
-            # PS5LM falls back to its own planner if it cannot read app-args.txt, so confirm what actually loaded.
-            loaded = await self.hass.async_add_executor_job(client.loaded_model)
-            if loaded and loaded != option:
-                raise HomeAssistantError(f"PS5LM started with {loaded}, not {option}")
-
-        try:
-            await self.coordinator._operation("model switch", f"switching to {option}", switch,
-                                              target_title=client.title_id, target_model=option)
-        finally:
-            self.coordinator.switching_to = None
+        image = self._image_library
+        if active.name == "PS5LM" and image is None:
+            backend = PS5LMBackend(self.coordinator, self.hass)
+            await backend.switch_model(option, {label: label for label in self._model_list})
+        elif active.name == "PS5SD" and image is not None:
+            backend = PS5SDBackend(self.coordinator, self.hass)
+            await backend.switch_model(option, await backend.model_library() or {})
+        else:
+            raise HomeAssistantError("Model information is unavailable for the confirmed app")
