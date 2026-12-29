@@ -124,16 +124,33 @@ class PS5SDClient:
         """Return queued and generating async job counts without retaining job metadata."""
         data = self._telemetry("/ps5sd/v1/jobs")
         jobs = data.get("jobs") if data else None
-        if not isinstance(jobs, list) or not all(isinstance(job, dict) for job in jobs):
+        if not isinstance(jobs, list) or not all(
+            isinstance(job, dict) and job.get("status") in ("queued", "generating", "completed", "failed", "cancelled")
+            for job in jobs
+        ):
             return None
         return (
             sum(job.get("status") == "queued" for job in jobs),
             sum(job.get("status") == "generating" for job in jobs),
         )
 
+    def activity(self) -> tuple[bool | None, dict[str, float | str]]:
+        """Return recent job-load evidence and PS5SD's own console readings."""
+        data = self._telemetry("/ps5sd/v1/app/console") or {}
+        now = data.get("now")
+        load = now.get("job") if isinstance(now, dict) else None
+        busy = None
+        if type(load) in (int, float) and math.isfinite(load) and 0 <= load <= 1:
+            busy = load > 0
+        return busy, self._console_values(data)
+
     def console_metrics(self) -> dict[str, float | str]:
         """Read current measurements only. PS5SD includes history in the same response."""
         data = self._telemetry("/ps5sd/v1/app/console") or {}
+        return self._console_values(data)
+
+    @staticmethod
+    def _console_values(data: dict) -> dict[str, float | str]:
         now = data.get("now")
         metrics: dict[str, float | str] = {}
         if isinstance(now, dict):

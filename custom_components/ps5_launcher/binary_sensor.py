@@ -12,7 +12,7 @@ from .entity import PS5Entity
 
 async def async_setup_entry(hass: HomeAssistant, entry: PS5ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = entry.runtime_data.coordinator
-    entities: list[BinarySensorEntity] = [PS5ActiveModelReady(coordinator)]
+    entities: list[BinarySensorEntity] = [PS5ActiveModelReady(coordinator), PS5Busy(coordinator)]
     if coordinator.client.ready_url:
         entities.append(PS5AppReady(coordinator))
     async_add_entities(entities)
@@ -40,3 +40,18 @@ class PS5AppReady(PS5Entity, BinarySensorEntity):
         # A fleet worker answers on its RPC port but has no model: this stays off for it, because automations read it
         # as "the model API can be used, and may be closed when the job is done" (the idle rest mode, a job stop).
         return bool(data.get("app_ready")) and not data.get("worker")
+
+
+class PS5Busy(PS5Entity, BinarySensorEntity):
+    """Report workload only when activity telemetry is available."""
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "busy", "Busy")
+
+    @property
+    def available(self) -> bool:
+        return super().available and (self.coordinator.data or {}).get("busy") is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        return (self.coordinator.data or {}).get("busy")

@@ -195,23 +195,37 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         elif state == "standby":
             identity = "absent"
 
-        # Respect the operator's console telemetry setting and the existing conservative exporter cadence.
-        busy = bool(image_jobs and image_jobs[1]) if ps5sd is not None else bool(
-            (previous.get("metrics") or {}).get("requests_active")
-        )
-        scrape = (state == "ready" and self.client.console_metrics
-                  and should_scrape_console(time.monotonic(), self._console_at, self.console_interval, busy))
+        # Read current model telemetry before deciding whether the exporter is safe.
         fresh = await self.hass.async_add_executor_job(
-            self.client.fetch_metrics, state == "ready", bool(running), scrape,
+            self.client.fetch_metrics, state == "ready", bool(running), False,
         )
+        busy = None
+        active_count = None
+        image_console = {}
+        if ps5sd is not None and ps5sd.authorized:
+            image_busy, image_console = await self.hass.async_add_executor_job(self.ps5sd.activity)
+            if (image_jobs is not None and image_jobs[1] > 0) or image_busy is True:
+                busy = True
+            elif image_jobs is not None and image_busy is False and not ps5sd.switching:
+                busy = False
+        elif ps5sd is None and identity == "running" and running and ready and not worker:
+            count = fresh.get("requests_active")
+            if type(count) in (int, float) and math.isfinite(count) and count >= 0 and count == int(count):
+                active_count = int(count)
+                busy = active_count > 0
+        elif identity == "absent" and state == "ready":
+            busy = False
+        scrape = (state == "ready" and self.client.console_metrics and busy is False
+                  and should_scrape_console(time.monotonic(), self._console_at, self.console_interval, False))
         if state != "ready" or not self.client.console_metrics:
             self._console_last, self._console_at = {}, None
-        elif scrape:
-            self._console_at = time.monotonic()
-            self._console_last = {key: fresh[key] for key in CONSOLE_KEYS if key in fresh}
+        else:
+            if scrape:
+                console = await self.hass.async_add_executor_job(self.client.fetch_metrics, True, False, True)
+                self._console_at = time.monotonic()
+                self._console_last = {key: console[key] for key in CONSOLE_KEYS if key in console}
             if ps5sd is not None and ps5sd.authorized:
-                image_console = await self.hass.async_add_executor_job(self.ps5sd.console_metrics)
-                self._console_last = {**image_console, **self._console_last}
+                self._console_last.update(image_console)
         if not running:
             self._console_last.pop("app_memory", None)
         if ps5sd is None or not ps5sd.authorized:
@@ -229,6 +243,8 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         else:
             shown, self._model_last = model_metrics_to_show(text_metrics, self._model_last, restarting_text)
         metrics = {**self._console_last, **shown}
+        if active_count is not None:
+            metrics["active_job_count"] = active_count
 
         active = None
         if ps5sd is not None:
@@ -260,7 +276,7 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             last_confirmed = None
         return {"console": state or "off", "app_running": running, "app_ready": ready, "worker": worker,
                 "metrics": metrics, "ps5sd": ps5sd, "active_app": active, "app_identity": identity,
-                "last_confirmed_app": last_confirmed}
+                "last_confirmed_app": last_confirmed, "busy": busy}
 
     # -- what the entities show -------------------------------------------------------------------------------------
     @property

@@ -31,6 +31,8 @@ METRICS: tuple[PS5MetricDescription, ...] = (
     PS5MetricDescription(key="model", name="Model", icon="mdi:brain"),
     PS5MetricDescription(key="job_queue_count", name="Job queue count", icon="mdi:timer-sand",
                          state_class=SensorStateClass.MEASUREMENT),
+    PS5MetricDescription(key="active_job_count", name="Active job count", icon="mdi:progress-clock",
+                         state_class=SensorStateClass.MEASUREMENT),
     # --- PS5LM (llama.cpp /metrics and /props) ---
     PS5MetricDescription(key="context_size", name="Context size", icon="mdi:text-box-outline", native_unit_of_measurement="tokens",
                          entity_category=EntityCategory.DIAGNOSTIC),

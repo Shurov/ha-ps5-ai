@@ -56,6 +56,69 @@ def test_locked_api_still_identifies_ps5sd(monkeypatch):
     assert "API key" in library.error
 
 
+@pytest.mark.parametrize(("load", "expected"), [(0, False), (0.5, True), (None, None), (-1, None), (True, None)])
+def test_activity_reads_job_load(monkeypatch, load, expected):
+    client = PS5SDClient("192.0.2.10")
+    monkeypatch.setattr(client, "_request", lambda path: {"now": {"job": load, "cpu_c": 40}})
+    assert client.activity() == (expected, {"cpu_temp": 40})
+
+
+async def test_workload_detection_and_exporter_gating():
+    async def execute(func, *args):
+        return func(*args)
+
+    client = MagicMock()
+    client.state.return_value = "ready"
+    client.title_id = "PPSA99575"
+    client.fleet_worker.return_value = None
+    client.console_metrics = True
+    client.fetch_metrics.side_effect = lambda ready, running, scrape: (
+        {"cpu_temp": 45} if scrape else client.current_metrics
+    )
+    client.current_metrics = {"requests_active": 1, "requests_queued": 0}
+    image = MagicMock()
+    image.library.return_value = None
+    coordinator = SimpleNamespace(
+        hass=SimpleNamespace(async_add_executor_job=execute), client=client, ps5sd=image,
+        _app_state=AsyncMock(return_value=(True, True)), data=None, _console_last={}, _console_at=None,
+        console_interval=120, _model_last={}, pending=None, switching_to=None, launching_ps5sd=False,
+    )
+
+    async def poll():
+        client.fetch_metrics.reset_mock()
+        coordinator.data = await PS5Coordinator._async_update_data(coordinator)
+        return coordinator.data
+
+    data = await poll()
+    assert data["busy"] is True and data["metrics"]["active_job_count"] == 1
+    assert data["metrics"]["job_queue_count"] == 0
+    client.fetch_metrics.assert_called_once_with(True, True, False)
+    client.current_metrics = {}
+    assert (await poll())["busy"] is None
+    client.fetch_metrics.assert_called_once_with(True, True, False)
+    client.current_metrics = {"requests_active": 0}
+    assert (await poll())["busy"] is False
+    assert client.fetch_metrics.call_args_list[-1].args == (True, False, True)
+
+    image.library.return_value = PS5SDLibrary({"FLUX": "flux"}, "flux")
+    image.job_counts.return_value = (0, 0)
+    coordinator._app_state.return_value = (False, False)
+    coordinator._console_at = None
+    image.activity.return_value = (True, {})
+    assert (await poll())["busy"] is True  # synchronous job, empty async queue
+    client.fetch_metrics.assert_called_once_with(True, False, False)
+    image.activity.return_value = (False, {})
+    image.job_counts.return_value = (0, 1)
+    assert (await poll())["busy"] is True
+    image.job_counts.return_value = None
+    assert (await poll())["busy"] is None
+    image.library.return_value = PS5SDLibrary(authorized=False, error="bad key")
+    image.activity.reset_mock()
+    assert (await poll())["busy"] is None
+    image.activity.assert_not_called()
+    client.fetch_metrics.assert_called_once_with(True, False, False)
+
+
 def test_model_switch_waits_for_loaded_id(monkeypatch):
     client = PS5SDClient("192.0.2.10")
     request = MagicMock(side_effect=[
@@ -136,8 +199,8 @@ async def test_coordinator_prefers_ps5sd_to_a_stale_ps5lm_sandbox():
     client.fetch_metrics.return_value = {}
     coordinator = SimpleNamespace(
         hass=SimpleNamespace(async_add_executor_job=execute), client=client,
-        _app_state=AsyncMock(return_value=(True, False)), ps5sd=SimpleNamespace(library=lambda: image, job_counts=lambda: (0, 0), console_metrics=lambda: {}),
-        data=None, _console_at=None, console_interval=120, _model_last={}, pending=None, switching_to=None,
+        _app_state=AsyncMock(return_value=(True, False)), ps5sd=SimpleNamespace(library=lambda: image, job_counts=lambda: (0, 0), activity=lambda: (False, {})),
+        data=None, _console_last={}, _console_at=None, console_interval=120, _model_last={}, pending=None, switching_to=None,
     )
     result = await PS5Coordinator._async_update_data(coordinator)
     assert result["ps5sd"] == image
@@ -160,6 +223,7 @@ async def test_identity_survives_timeouts_only_as_stale_and_recovers():
     image_client = MagicMock()
     image_client.library.return_value = image
     image_client.job_counts.return_value = (0, 0)
+    image_client.activity.return_value = (False, {})
     coordinator = SimpleNamespace(
         hass=SimpleNamespace(async_add_executor_job=execute), client=client, ps5sd=image_client,
         _app_state=AsyncMock(return_value=(True, False)), data=None, _console_last={}, _console_at=None,
@@ -332,14 +396,14 @@ async def test_shared_sensors_follow_text_image_off_and_back_without_stale_readi
     client.fleet_worker.return_value = None
     client.console_metrics = True
     client.fetch_metrics.return_value = {
-        "model": "Ornith", "requests_queued": 3.0, "tokens_generated": 50.0,
+        "model": "Ornith", "requests_active": 0.0, "requests_queued": 3.0, "tokens_generated": 50.0,
         "app_memory": 1000, "cpu_temp": 48.0, "uptime_s": 100,
     }
     image = PS5SDLibrary({"FLUX": "flux", "MOSS": "moss"}, "flux", active="flux", family="FLUX.3 Klein")
     image_client = MagicMock()
     image_client.library.return_value = image
     image_client.job_counts.return_value = (2, 1)
-    image_client.console_metrics.return_value = {"cpu_temp": 42.0, "soc_temp_max": 50.0, "fan_mode": "quiet"}
+    image_client.activity.return_value = (True, {"cpu_temp": 42.0, "soc_temp_max": 50.0, "fan_mode": "quiet"})
     coordinator = SimpleNamespace(
         hass=SimpleNamespace(async_add_executor_job=execute), client=client, ps5sd=image_client,
         _app_state=AsyncMock(return_value=(True, True)), data=None, _console_last={}, _console_at=None,
@@ -366,8 +430,8 @@ async def test_shared_sensors_follow_text_image_off_and_back_without_stale_readi
     assert data["active_app"].model_family == "FLUX.3 Klein"
     assert data["metrics"]["model"] == "FLUX"
     assert data["metrics"]["job_queue_count"] == 2  # excludes the generating job
-    assert data["metrics"]["cpu_temp"] == 49.0
-    assert data["metrics"]["soc_power_w"] == 55.0
+    assert data["metrics"]["cpu_temp"] == 42.0
+    assert data["metrics"]["uptime_s"] == 100
     assert "tokens_generated" not in data["metrics"]
     assert "requests_queued" not in data["metrics"]
     assert "app_memory" not in data["metrics"]
@@ -398,8 +462,8 @@ async def test_shared_sensors_follow_text_image_off_and_back_without_stale_readi
     data = await poll()
     assert data["active_app"] is None
     assert "model" not in data["metrics"] and "job_queue_count" not in data["metrics"]
-    assert data["metrics"]["soc_power_w"] == 55.0 and "fan_mode" not in data["metrics"]
-    assert data["metrics"]["cpu_temp"] == 49.0
+    assert "fan_mode" not in data["metrics"]
+    assert data["metrics"]["cpu_temp"] == 42.0
 
     coordinator._app_state.return_value = True, True
     client.fetch_metrics.return_value = {"model": "Qwen", "requests_queued": 0.0}

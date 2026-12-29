@@ -99,6 +99,8 @@ The legacy Server switch and Model ready binary sensor remain available for olde
 
 Job queue count does not include work already running. A count of zero does **not** prove the console is idle; in particular, synchronous PS5SD requests are not listed in its asynchronous job queue. If an app does not expose a queue or telemetry is unavailable, the sensor is unavailable (not zero).
 
+The **Busy** binary sensor combines PS5SD's asynchronous job list with its one-second job-load sample, or uses PS5LM's current active request count. It is unavailable when activity cannot be determined. **Active job count** is available for PS5LM when its request metrics are available; PS5SD does not expose a total that includes synchronous requests. PS5SD's load is a delayed sample, and polling is not atomic with a new request: neither an idle reading nor an empty queue guarantees that it is safe to stop the console. Expensive exporter reads are skipped during known activity or when activity is unknown; PS5SD's own console readings continue to update when console telemetry is enabled.
+
 Console metrics are polled at the configured interval; when enabled, PS5SD can supplement temperature and fan readings. Start and Off may read the exporter to confirm title mounts even when regular console telemetry is disabled. SoC power is the exporter’s total-watts metric (SoC and memory, not wall power). Some metric fields can be unavailable or retain a previous reading until the next applicable scan.
 
 ## Actions for automations
