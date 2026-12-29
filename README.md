@@ -103,7 +103,7 @@ The legacy Server switch and Model ready binary sensor remain available for olde
 
 Job queue count does not include work already running. A count of zero does **not** prove the console is idle; in particular, synchronous PS5SD requests are not listed in its asynchronous job queue. If an app does not expose a queue or telemetry is unavailable, the sensor is unavailable (not zero).
 
-The **Busy** binary sensor combines PS5SD's asynchronous job list with its one-second job-load sample, or uses PS5LM's current active request count. It is unavailable when activity cannot be determined. **Active job count** is available for PS5LM when its request metrics are available; PS5SD does not expose a total that includes synchronous requests. PS5SD's load is a delayed sample, and polling is not atomic with a new request: neither an idle reading nor an empty queue guarantees that it is safe to stop the console. Expensive exporter reads are skipped during known activity or when activity is unknown; PS5SD's own console readings continue to update when console telemetry is enabled.
+The **Busy** binary sensor combines PS5SD's asynchronous job list with its one-second job-load sample, or uses PS5LM's active and queued request counts. It is unavailable when activity cannot be determined. **Active job count** is available for PS5LM when its request metrics are available; PS5SD does not expose a total that includes synchronous requests. PS5SD's load is a delayed sample, and polling is not atomic with a new request: neither an idle reading nor an empty queue guarantees that it is safe to stop the console. Expensive exporter reads are skipped during known activity or when activity is unknown; PS5SD's own console readings continue to update when console telemetry is enabled.
 
 Console metrics are polled at the configured interval; when enabled, PS5SD can supplement temperature and fan readings. Start, model switching, and Off may read the exporter to confirm title mounts even when regular console telemetry is disabled; these explicit control operations can still stall inference. SoC power is the exporter’s total-watts metric (SoC and memory, not wall power). Some metric fields can be unavailable or retain a previous reading until the next applicable scan. The Fan duty cycle sensor retains the existing `fan_pct` unique ID; its percentage is a commanded duty ratio, not a measured fan speed in RPM.
 
@@ -117,6 +117,24 @@ The integration registers these actions under `ps5_launcher`. If more than one P
 | `ps5_launcher.standby` | Put the console into rest mode, interrupting a running title. |
 | `ps5_launcher.start_app` | Wake, sign in and launch. Optional `title_id` (defaults to configured PS5LM), `ready_url` (see below), `wait` (defaults to false). |
 | `ps5_launcher.stop_app` | Legacy action for stopping PS5LM. Use the App selector's `Off` option for the detected active AI app. |
+| `ps5_launcher.ensure_model` | Ensure a named model is ready, using a workload policy and returning a structured result. |
+
+`ensure_model` takes `app` (`PS5LM` or `PS5SD`), a backend `model_id` (either unqualified or the matching qualified ID from the Model selector), and `busy_policy`: `reject` (the default), `wait`, or `force`. `wait` waits for confirmed idle; missing telemetry or an unknown foreground title is not considered idle. `force` explicitly permits a transition even when work or the foreground title is unknown, and can interrupt another workload or app. A model already confirmed ready is left alone, even when busy. The action serializes integration operations for the full transition; independent clients and controller actions cannot be locked, and workload polling is not atomic with those clients. It stops if it observes the title change while waiting.
+
+The default `wait: true` returns `ready`, `app`, `model_id`, `changed`, `status` (`ready`, `failed`, or `timeout`) and, on failure, `error`. `changed` includes attempted changes that may have partially succeeded. `timeout` defaults to 900 seconds; a blocking console call must finish before the operation lock can be released. With `wait: false`, the action returns `status: started` and runs in the background. After a wake, a confirmed suspended target can be resumed by signing in without relaunching it. If the foreground cannot be identified, the action will not launch another title under `wait` or `reject`.
+
+Before a non-forced launch, the integration rechecks the foreground title using the console exporter and, when replacing an AI title, rechecks its workload. A PS5LM model change also needs exporter process data to confirm that the foreground is clear after stopping PS5LM. If those readings are unavailable, the action fails rather than guessing; `force` bypasses this check.
+
+```yaml
+action: ps5_launcher.ensure_model
+data:
+  app: PS5SD
+  model_id: flux3-klein-q4
+  busy_policy: wait
+  timeout: 900
+  wait: true
+response_variable: model_result
+```
 
 When `start_app` is called with `wait: true`, it waits for the launch sequence and the readiness URL (or RPC endpoint for a PS5LM fleet worker). PS5LM normally uses its `/health` route. PS5SD defaults to its configured API URL's public `/ps5sd/v1/auth` route, as described above; use the Active model ready sensor to check the model afterward. A custom readiness URL overrides the default. Set `wait_for: model` to require an authenticated, loaded PS5SD model; standby, authentication and load errors are reported. PS5LM fleet workers have no local model and cannot satisfy model readiness. An explicit readiness URL is still checked before model readiness.
 

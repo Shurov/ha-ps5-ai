@@ -56,6 +56,50 @@ stop_app:
   description: Stop PS5LM. The console stays on.
   fields:
     config_entry_id: *entry
+ensure_model:
+  name: Ensure an AI model is ready
+  description: Wake the console, select the AI title and model, and verify readiness. Unknown workloads are not idle.
+  fields:
+    config_entry_id: *entry
+    app:
+      name: AI app
+      required: true
+      selector:
+        select:
+          options:
+            - PS5LM
+            - PS5SD
+    model_id:
+      name: Model ID
+      description: Backend model ID, or its qualified ps5lm: or ps5sd: ID from the Model selector.
+      required: true
+      example: flux3-klein-q4
+      selector:
+        text:
+    busy_policy:
+      name: Busy policy
+      description: Wait for idle, reject busy or unknown workloads, or explicitly force a transition.
+      default: reject
+      selector:
+        select:
+          options:
+            - wait
+            - reject
+            - force
+    timeout:
+      name: Timeout
+      description: Maximum waiting time in seconds; a blocking console call must finish before the lock can be released.
+      default: 900
+      selector:
+        number:
+          min: 1
+          max: 3600
+          unit_of_measurement: s
+    wait:
+      name: Wait for the result
+      default: true
+      selector:
+        boolean:
 select_model_id:
   name: Select model by ID
   description: Select a loadable model on the active backend using its qualified ID.

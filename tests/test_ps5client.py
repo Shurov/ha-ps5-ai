@@ -631,6 +631,26 @@ def test_start_over_another_app_launches_once(client, monkeypatch):
     assert len(launches) == 1 and "app already running" not in steps and "app launched" in steps
 
 
+@pytest.mark.parametrize("guard_result,cancel_during_guard", [(False, False), (True, True)])
+def test_guarded_start_never_launches_after_conflict_or_cancellation(client, monkeypatch, guard_result, cancel_during_guard):
+    pages, launches = {":9100/metrics": GAME_RUNNING}, []
+    _console(client, monkeypatch, pages)
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "websrv_up", lambda: True)
+    monkeypatch.setattr(ps5client, "remote_play_login", lambda *a: "HTTP/1.1 200 OK")
+    monkeypatch.setattr(client, "launch_once", lambda title_id=None: launches.append(title_id))
+    cancel = threading.Event()
+
+    def guard():
+        if cancel_during_guard:
+            cancel.set()
+        return guard_result
+
+    with pytest.raises(ps5client.PS5Interrupted):
+        client.start(ready_url="", cancel=cancel, launch_guard=guard)
+    assert not launches
+
+
 def test_start_waits_before_launching_again(client, monkeypatch):
     """A launch closes whatever runs, so a launch that has not shown yet must not be repeated quickly."""
     pages, launches, waits = {":9100/metrics": GAME_RUNNING}, [], []
@@ -751,6 +771,29 @@ def test_start_resumes_a_suspended_app_instead_of_launching_it(client, monkeypat
     assert console.signed_in, "the sign-in is what resumes the app, so it must not be cancelled"
     assert console.launches == [], "a launch would close the app and load the model again"
     assert "resuming the app" in console.steps and console.steps[-1] == "done"
+
+
+def test_resume_only_signs_in_without_launching_a_replacement(client, monkeypatch):
+    console = _Resting(client, monkeypatch, resumes=True)
+    monkeypatch.setattr(client, "app_process_alive", lambda title_id=None, *, title_only=False: True if title_only else None)
+    client.start(progress=console.steps.append, launch_guard=lambda: False, resume_only=True)
+    assert console.signed_in and console.launches == []
+
+
+def test_resume_only_never_relaunches_a_stale_sandbox(client, monkeypatch):
+    console = _Resting(client, monkeypatch, resumes=False)
+    monkeypatch.setattr(client, "app_process_alive", lambda title_id=None, *, title_only=False: True if title_only else None)
+    with pytest.raises(ps5client.PS5Interrupted, match="could not be verified"):
+        client.start(progress=console.steps.append, resume_only=True)
+    assert console.signed_in and console.launches == []
+
+
+def test_resume_only_does_not_sign_in_when_title_is_no_longer_confirmed(client, monkeypatch):
+    console = _Resting(client, monkeypatch, resumes=True)
+    monkeypatch.setattr(client, "app_process_alive", lambda title_id=None, *, title_only=False: False if title_only else None)
+    with pytest.raises(ps5client.PS5Interrupted, match="not signing in"):
+        client.start(progress=console.steps.append, launch_guard=lambda: False, resume_only=True)
+    assert not console.signed_in and console.launches == []
 
 
 def test_start_launches_once_when_the_sandbox_was_left_behind(client, monkeypatch):

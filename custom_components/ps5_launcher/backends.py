@@ -94,10 +94,18 @@ class PS5LMBackend:
                        library: PS5SDLibrary | None = None, jobs: tuple[int, int] | None = None) -> Workload:
         if not ready or worker:
             return Workload()
-        count = metrics.get("requests_active")
-        if type(count) in (int, float) and math.isfinite(count) and count >= 0 and count == int(count):
-            return Workload(busy=count > 0, active_count=int(count))
-        return Workload()
+        def count(key: str) -> int | None:
+            value = metrics.get(key)
+            if type(value) in (int, float) and math.isfinite(value) and value >= 0 and value == int(value):
+                return int(value)
+            return None
+
+        active, queued = count("requests_active"), count("requests_queued")
+        if (active is not None and active > 0) or (queued is not None and queued > 0):
+            return Workload(busy=True, active_count=active)
+        if active is not None and queued is not None:
+            return Workload(busy=False, active_count=active)
+        return Workload(active_count=active)
 
     def observed_app(self, ready: bool | None, worker: bool, metrics: dict, loading: str | None) -> ActiveApp:
         model_ready = bool(ready and not worker)
@@ -166,7 +174,7 @@ class PS5SDBackend:
         if library is None or not library.authorized:
             return Workload()
         busy, console = await self.hass.async_add_executor_job(self.coordinator.ps5sd.activity)
-        if (jobs is not None and jobs[1] > 0) or busy is True:
+        if (jobs is not None and (jobs[0] > 0 or jobs[1] > 0)) or busy is True:
             return Workload(busy=True, console_metrics=console)
         if jobs is not None and busy is False and not library.switching:
             return Workload(busy=False, console_metrics=console)

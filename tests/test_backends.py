@@ -46,12 +46,15 @@ async def test_probe_and_library_keep_unknown_distinct_from_confirmed(coordinato
 async def test_workload_contract_keeps_idle_busy_and_unknown_separate(coordinator):
     text, image = PS5LMBackend(coordinator), PS5SDBackend(coordinator)
     library = coordinator.data["ps5sd"]
-    assert (await text.workload({"requests_active": 0}, ready=True)).busy is False
+    assert (await text.workload({"requests_active": 0, "requests_queued": 0}, ready=True)).busy is False
+    assert (await text.workload({"requests_active": 0, "requests_queued": 1}, ready=True)).busy is True
+    assert (await text.workload({"requests_active": 0}, ready=True)).busy is None
     assert (await text.workload({"requests_active": 2}, ready=True)).active_count == 2
     assert (await text.workload({}, ready=True)).busy is None
     assert (await text.workload({"requests_active": 0}, ready=True, worker=True)).busy is None
     assert (await image.workload({}, library=library, jobs=(0, 0))).busy is False
     assert (await image.workload({}, library=library, jobs=(0, 1))).busy is True
+    assert (await image.workload({}, library=library, jobs=(1, 0))).busy is True
     assert (await image.workload({}, library=library, jobs=None)).busy is None
     assert not image.capabilities.active_count and text.capabilities.active_count
     assert image.capabilities.in_place_switch and not text.capabilities.in_place_switch

@@ -14,7 +14,7 @@ from typing import Any, Literal, TypedDict
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import intent
@@ -49,6 +49,7 @@ from .const import (
     SERVICE_STANDBY,
     SERVICE_START_APP,
     SERVICE_STOP_APP,
+    SERVICE_ENSURE_MODEL,
     SERVICE_WAKE,
 )
 from .backends import ActiveApp, PS5LMBackend, PS5SDBackend
@@ -112,6 +113,15 @@ SERVICE_SCHEMA = vol.Schema(
     }
 )
 
+ENSURE_MODEL_SCHEMA = vol.Schema({
+    vol.Optional("config_entry_id"): cv.string,
+    vol.Required("app"): vol.In(("PS5LM", "PS5SD")),
+    vol.Required("model_id"): vol.All(cv.string, vol.Length(min=1)),
+    vol.Optional("busy_policy", default="reject"): vol.In(("wait", "reject", "force")),
+    vol.Optional("timeout", default=900): vol.All(vol.Coerce(int), vol.Range(min=1, max=3600)),
+    vol.Optional("wait", default=True): cv.boolean,
+})
+
 # plain-language labels for what the start sequence reports
 STEP_LABELS = {
     "waking the console": "Waking the console",
@@ -149,6 +159,9 @@ class PS5Coordinator(DataUpdateCoordinator[ObservedSnapshot]):
         self.op_lock = asyncio.Lock()
         self.cancel_start = threading.Event()  # set by a stop or rest-mode request to end a start that is still waiting
         self.cancel_model_switch = threading.Event()
+        self.cancel_ensure = threading.Event()
+        self.ensure_epoch = 0
+        self.unloading = False
         self.pending: str | None = None  # console_on, console_off, app_on, app_off while an operation runs
         self.step: str = ""
         self.last_result: str | None = None
@@ -391,13 +404,18 @@ class PS5Coordinator(DataUpdateCoordinator[ObservedSnapshot]):
         await self._operation("console_on", "Waking the console", lambda: self.hass.async_add_executor_job(self.client.wake_and_wait))
 
     async def _cancel_pending_start(self) -> None:
-        """Stop a local start or PS5SD model-switch wait before a stop, rest or unload."""
-        if self.pending not in ("app_on", "ps5sd model switch"):
+        """Cancel an in-progress start, model switch or ensure before stop, rest or unload."""
+        # A stop or unload also invalidates ensure requests already queued
+        # behind the operation being cancelled.
+        self.ensure_epoch = getattr(self, "ensure_epoch", 0) + 1
+        if self.pending not in ("app_on", "ps5sd model switch", "ensure_model"):
             return
         if self.pending == "app_on":
             self.cancel_start.set()
-        else:
+        elif self.pending == "ps5sd model switch":
             self.cancel_model_switch.set()
+        else:
+            self.cancel_ensure.set()
         try:
             async with asyncio.timeout(CANCEL_WAIT):
                 async with self.op_lock:  # the start releases it once its wait has ended
@@ -564,10 +582,30 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     async def handle_stop_app(call: ServiceCall) -> None:
         await coordinator_for(call).async_app_off()
 
+    async def handle_ensure_model(call: ServiceCall) -> dict:
+        from .ensure_model import ensure_model
+
+        coordinator = coordinator_for(call)
+        data = call.data
+        coro = ensure_model(coordinator, data["app"], data["model_id"], data["busy_policy"], data["timeout"],
+                            coordinator.ensure_epoch)
+        if data["wait"]:
+            return await coro
+
+        async def run() -> None:
+            result = await coro
+            if not result["ready"]:
+                _LOGGER.warning("PS5 ensure model failed: %s", result.get("error", result["status"]))
+
+        hass.async_create_background_task(run(), f"{DOMAIN}_ensure_model")
+        return {"ready": False, "app": data["app"], "model_id": data["model_id"], "changed": False, "status": "started"}
+
     hass.services.async_register(DOMAIN, SERVICE_WAKE, handle_wake, schema=SERVICE_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_STANDBY, handle_standby, schema=SERVICE_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_START_APP, handle_start_app, schema=SERVICE_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_STOP_APP, handle_stop_app, schema=SERVICE_SCHEMA)
+    hass.services.async_register(DOMAIN, SERVICE_ENSURE_MODEL, handle_ensure_model,
+                                 schema=ENSURE_MODEL_SCHEMA, supports_response=SupportsResponse.OPTIONAL)
     return True
 
 
@@ -610,5 +648,13 @@ async def _options_updated(hass: HomeAssistant, entry: PS5ConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: PS5ConfigEntry) -> bool:
-    await entry.runtime_data.coordinator._cancel_pending_start()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    coordinator = entry.runtime_data.coordinator
+    coordinator.unloading = True
+    unloaded = False
+    try:
+        await coordinator._cancel_pending_start()
+        unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        return unloaded
+    finally:
+        if not unloaded:
+            coordinator.unloading = False

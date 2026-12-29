@@ -148,7 +148,7 @@ async def test_workload_detection_and_exporter_gating():
     client.current_metrics = {}
     assert (await poll())["busy"] is None
     client.fetch_metrics.assert_called_once_with(True, True, False)
-    client.current_metrics = {"requests_active": 0}
+    client.current_metrics = {"requests_active": 0, "requests_queued": 0}
     assert (await poll())["busy"] is False
     assert coordinator.data["console_scrape_attempted_at"] is not None
     assert client.fetch_metrics.call_args_list[-1].args == (True, False, True)
@@ -495,7 +495,7 @@ async def test_shared_sensors_follow_text_image_off_and_back_without_stale_readi
     client.fleet_worker.return_value = None
     client.console_metrics = True
     client.fetch_metrics.return_value = {
-        "model": "Ornith", "requests_active": 0.0, "requests_queued": 3.0, "tokens_generated": 50.0,
+        "model": "Ornith", "requests_active": 0.0, "requests_queued": 0.0, "tokens_generated": 50.0,
         "app_memory": 1000, "cpu_temp": 48.0, "uptime_s": 100,
     }
     image = PS5SDLibrary({"FLUX": "flux", "MOSS": "moss"}, "flux", active="flux", family="FLUX.3 Klein")
@@ -516,8 +516,12 @@ async def test_shared_sensors_follow_text_image_off_and_back_without_stale_readi
     data = await poll()
     assert data["active_app"].name == "PS5LM"
     assert data["metrics"]["model"] == "Ornith"
-    assert data["metrics"]["job_queue_count"] == 3
+    assert data["metrics"]["job_queue_count"] == 0
     assert PS5AppReady.is_on.fget(SimpleNamespace(coordinator=coordinator))
+
+    client.fetch_metrics.return_value["requests_queued"] = 3.0
+    data = await poll()
+    assert data["busy"] is True and data["metrics"]["job_queue_count"] == 3
 
     coordinator._app_state.return_value = True, False  # stale PS5LM sandbox during app switch
     coordinator._console_at = None
@@ -746,7 +750,7 @@ async def test_console_telemetry_retention_and_reset_on_standby():
     client.fleet_worker.return_value = None
     client.console_metrics = True
     client.fetch_metrics.side_effect = lambda ready, running, scrape: (
-        {"cpu_temp": 45} if scrape else {"requests_active": 0}
+        {"cpu_temp": 45} if scrape else {"requests_active": 0, "requests_queued": 0}
     )
     image = MagicMock()
     image.library.return_value = None

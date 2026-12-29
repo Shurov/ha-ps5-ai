@@ -594,6 +594,30 @@ class PS5Client:
             return self.app_process_alive(title_id, title_only=True) is not False
         return self.app_process_alive(title_id) is not False
 
+    def launch_foreground(self, source: str | None, target: str) -> str | None:
+        """Identify a source or target mount, or confirm that no title is running."""
+        text = self._get_text(f"http://{self.host}:{self.exporter_port}/metrics")
+        if not text:
+            return None
+        metrics = parse_prometheus(text)
+        if first(metrics, "ps5_exporter_collector_success", collector="filesystems") != 1:
+            return None
+        mounts = metrics.get("ps5_filesystem_avail_bytes")
+        if not mounts:
+            return None
+        mounted = {labels.get("mountpoint") for labels, _ in mounts}
+        if f"/mnt/sandbox/download/{target}" in mounted:
+            return "target"
+        if source and f"/mnt/sandbox/download/{source}" in mounted:
+            return "source"
+        # The exporter omits process names with no instances. Only infer zero
+        # when its process collector succeeded and returned process samples.
+        if (first(metrics, "ps5_exporter_collector_success", collector="processes") != 1
+                or not metrics.get("ps5_process_instances")):
+            return None
+        eboot = first(metrics, "ps5_process_instances", name="eboot.bin")
+        return "empty" if eboot is None or eboot == 0 else None
+
     # -- actions -----------------------------------------------------------------------------------------------
     def wake(self) -> None:
         send_wake(self.host, self.regist_key)
@@ -608,21 +632,23 @@ class PS5Client:
             raise PS5Error(f"could not send the console to rest mode: {result}{hint}")
         self._wait(lambda: self.state() != "ready", 40, step=2.0)  # it answers for a few more seconds
 
-    def _wake_until_ready(self, limit: float = 120) -> bool:
+    def _wake_until_ready(self, limit: float = 120, cancel: threading.Event | None = None) -> bool:
         """Send the wake packet and repeat it every 10 s until the console is ready. A console that entered rest mode
         less than about a minute ago ignores wake packets, so a single packet is not enough."""
         end = time.monotonic() + limit
         while time.monotonic() < end:
+            if cancel is not None and cancel.is_set():
+                raise PS5Interrupted("the wake was cancelled")
             self.wake()
-            if self._wait(lambda: self.state() == "ready", min(10, max(end - time.monotonic(), 0)), step=2.0):
+            if self._wait(lambda: self.state() == "ready", min(10, max(end - time.monotonic(), 0)), step=2.0, stop=cancel):
                 return True
         return False
 
-    def wake_and_wait(self) -> None:
+    def wake_and_wait(self, cancel: threading.Event | None = None) -> None:
         """Wake the console and wait until it reports ready (no app launch)."""
         if self.state() == "ready":
             return
-        if not self._wake_until_ready():
+        if not (self._wake_until_ready(cancel=cancel) if cancel is not None else self._wake_until_ready()):
             raise PS5Error("the console did not wake within 120 s (is 'Enable turning on PS5 from network' on?)")
 
     def _stop_evidence(self, title: str, ready: Callable[[], bool]) -> bool | None:
@@ -753,7 +779,8 @@ class PS5Client:
         return result == 200 or (title != PS5SD_TITLE_ID and ready == self.ready_url and result in (401, 403))
 
     def _resume(self, title: str, ready: str, signed_in: threading.Event, sign_in_failures: list[str],
-                cancel: threading.Event | None, say: Callable[[str], None]) -> None:
+                cancel: threading.Event | None, say: Callable[[str], None],
+                launch_guard: Callable[[], bool] | None = None) -> None:
         """Bring back a PS5LM that rest mode suspended, or launch it once if its sandbox was only left behind.
 
         With PS5LM on the console's internal storage, rest mode suspends the app instead of closing it: the process,
@@ -780,22 +807,30 @@ class PS5Client:
         if cancel is not None and cancel.is_set():
             raise PS5Interrupted(f"the start was cancelled while resuming {name}")
         say("launching the app")  # no answer: the sandbox outlived an app that has since closed
+        if launch_guard is not None and not launch_guard():
+            raise PS5Interrupted("the foreground title or workload changed or could not be verified before launch")
+        if cancel is not None and cancel.is_set():
+            raise PS5Interrupted(f"the start was cancelled while resuming {name}")
         self.launch_once(title)
-        self._wait(lambda: self.app_started(title), LAUNCH_SETTLE, step=2.0)
+        self._wait(lambda: self.app_started(title), LAUNCH_SETTLE, step=2.0, stop=cancel)
 
     def start(self, title_id: str | None = None, ready_url: str | None = None, progress: Callable[[str], None] | None = None,
-              cancel: threading.Event | None = None) -> dict[str, float]:
+              cancel: threading.Event | None = None, launch_guard: Callable[[], bool] | None = None,
+              resume_only: bool = False) -> dict[str, float]:
         """Wake the console if needed, sign the user in, launch the title, optionally wait for a URL. Returns step timings.
 
-        `cancel`, once set, ends the launch loop and the wait for the model or worker with PS5Interrupted."""
+        `cancel`, once set, ends the launch loop and the wait for the model or worker with PS5Interrupted.
+        `resume_only` requires a confirmed title mount and never launches a replacement."""
         title = title_id or self.title_id
         name = "PS5SD" if title == PS5SD_TITLE_ID else "PS5LM"
         ready = self.ready_url if ready_url is None else ready_url
+        if resume_only:
+            launch_guard = lambda: False  # noqa: E731
         say = progress or (lambda message: _LOGGER.debug("%s", message))
         timings: dict[str, float] = {}
         t_start = time.monotonic()
 
-        already_started = self.app_started(title)
+        already_started = self.app_started(title) and not resume_only
         if already_started and ready and not self.console_metrics:
             # With no usable exporter, a sandbox can survive a title change. An unconfirmed title
             # goes through sign-in and the bounded resume probe before we consider relaunching it.
@@ -809,14 +844,21 @@ class PS5Client:
         else:
             if self.state() != "ready":
                 say("waking the console")
-                if not self._wake_until_ready():
+                if not (self._wake_until_ready(cancel=cancel) if cancel is not None else self._wake_until_ready()):
                     raise PS5Error("the console did not wake within 120 s (is 'Enable turning on PS5 from network' on?)")
                 timings["wake"] = time.monotonic() - t_start
                 say("console awake")
             say("waiting for websrv")
-            if not self._wait(self.websrv_up, 90):
+            if not self._wait(self.websrv_up, 90, stop=cancel):
+                if cancel is not None and cancel.is_set():
+                    raise PS5Interrupted(f"the start was cancelled while waiting for {name}")
                 raise PS5Error("websrv is not answering (send websrv-ps5.elf to the console again after a jailbreak)")
             timings["websrv"] = time.monotonic() - t_start
+
+            if resume_only and self.app_process_alive(title, title_only=True) is not True:
+                raise PS5Interrupted(f"{name} is no longer confirmed; not signing in")
+            if cancel is not None and cancel.is_set():
+                raise PS5Interrupted(f"the start was cancelled before signing in to {name}")
 
             stop = threading.Event()
             signed_in = threading.Event()
@@ -842,19 +884,30 @@ class PS5Client:
             try:
                 if self.app_started(title):
                     # Seen only now that the console is awake: rest mode suspended the app instead of closing it.
-                    self._resume(title, ready, signed_in, sign_in_failures, cancel, say)
+                    self._resume(title, ready, signed_in, sign_in_failures, cancel, say, launch_guard)
                 else:
+                    if resume_only:
+                        raise PS5Interrupted(f"{name} is no longer confirmed; not launching another title")
                     say("launching the app")
                 t_launch = time.monotonic()
                 while not self.app_started(title):
+                    if resume_only:
+                        raise PS5Interrupted(f"{name} is no longer confirmed; not launching another title")
                     if cancel is not None and cancel.is_set():
                         raise PS5Interrupted(f"the start was cancelled while launching {name}")
                     if time.monotonic() - t_launch > 150:
                         raise PS5Error(f"{name} did not start within 150 s (no user signed in? wrong title id?)")
+                    if launch_guard is not None and not launch_guard():
+                        raise PS5Interrupted("the foreground title or workload changed or could not be verified before launch")
+                    if cancel is not None and cancel.is_set():
+                        raise PS5Interrupted(f"the start was cancelled while launching {name}")
                     self.launch_once(title)
-                    self._wait(lambda: self.app_started(title), LAUNCH_SETTLE, step=2.0)
+                    self._wait(lambda: self.app_started(title), LAUNCH_SETTLE, step=2.0, stop=cancel)
             finally:
                 stop.set()
+                # The login worker can still be completing a network request. Do
+                # not let a subsequent operation race a late Remote Play sign-in.
+                worker.join()
             timings["launch"] = time.monotonic() - t_start
             say("app launched")
 

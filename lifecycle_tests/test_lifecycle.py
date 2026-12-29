@@ -10,7 +10,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ps5_launcher.const import DOMAIN
 from custom_components.ps5_launcher.ps5client import PS5Client
-from custom_components.ps5_launcher.ps5sd import PS5SDClient
+from custom_components.ps5_launcher.ps5sd import PS5SDClient, PS5SDLibrary
 
 
 @pytest.mark.parametrize("text_ready", [True, False])
@@ -56,3 +56,60 @@ async def test_setup_reload_and_unload(hass, enable_custom_integrations, text_re
         assert entry.state is ConfigEntryState.NOT_LOADED
         assert all((state := hass.states.get(entity_id)) is None or state.state == "unavailable"
                    for entity_id in entity_ids)
+
+
+async def test_ensure_model_action_returns_native_service_response(hass, enable_custom_integrations):
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="PS5", unique_id="192.0.2.11",
+        data={"host": "192.0.2.11", "regist_key": "1a2b3c4d", "morning": "00112233445566778899aabbccddeeff"},
+    )
+    entry.add_to_hass(hass)
+    with (patch.object(PS5Client, "state", return_value="ready"),
+          patch.object(PS5Client, "app_running", return_value=True),
+          patch.object(PS5Client, "is_ready", return_value=True),
+          patch.object(PS5Client, "fleet_worker", return_value=None),
+          patch.object(PS5Client, "loaded_model", return_value="Test"),
+          patch.object(PS5Client, "list_models", return_value=["Test"]),
+          patch.object(PS5Client, "fetch_metrics", return_value={
+              "model": "Test", "requests_active": 1, "requests_queued": 0}),
+          patch.object(PS5Client, "start") as start,
+          patch.object(PS5Client, "stop_app") as stop):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        result = await hass.services.async_call(
+            DOMAIN, "ensure_model", {"config_entry_id": entry.entry_id, "app": "PS5LM", "model_id": "Test"},
+            blocking=True, return_response=True,
+        )
+        assert result == {"ready": True, "app": "PS5LM", "model_id": "Test", "changed": False, "status": "ready"}
+        start.assert_not_called()
+        stop.assert_not_called()
+
+
+async def test_ensure_model_switches_ps5sd_through_action(hass, enable_custom_integrations):
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="PS5", unique_id="192.0.2.12",
+        data={"host": "192.0.2.12", "regist_key": "1a2b3c4d", "morning": "00112233445566778899aabbccddeeff"},
+    )
+    entry.add_to_hass(hass)
+    current = {"model": "old"}
+
+    def library():
+        return PS5SDLibrary({"Old": "old", "New": "new"}, current["model"])
+
+    def switch(model_id, cancel):
+        assert not cancel.is_set()
+        current["model"] = model_id
+
+    with (patch.object(PS5Client, "state", return_value="ready"),
+          patch.object(PS5Client, "app_running", return_value=False),
+          patch.object(PS5Client, "fetch_metrics", return_value={}),
+          patch.object(PS5SDClient, "library", side_effect=library),
+          patch.object(PS5SDClient, "job_counts", return_value=(0, 0)),
+          patch.object(PS5SDClient, "activity", return_value=(False, {})),
+          patch.object(PS5SDClient, "switch_model", side_effect=switch) as changed):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        result = await hass.services.async_call(
+            DOMAIN, "ensure_model", {"config_entry_id": entry.entry_id, "app": "PS5SD", "model_id": "ps5sd:new"},
+            blocking=True, return_response=True,
+        )
+        assert result == {"ready": True, "app": "PS5SD", "model_id": "ps5sd:new", "changed": True, "status": "ready"}
+        changed.assert_called_once()
