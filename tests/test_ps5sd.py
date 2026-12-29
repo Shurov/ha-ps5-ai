@@ -673,3 +673,24 @@ async def test_model_wait_rejects_fleet_worker():
                                   hass=SimpleNamespace(async_add_executor_job=execute), _progress=MagicMock())
     with pytest.raises(PS5Error, match="fleet workers"):
         await PS5Coordinator.async_app_on(coordinator, None, None, "model")
+
+@pytest.mark.parametrize(("host", "base", "expected"), [
+    ("2001:db8::1", "", "http://[2001:db8::1]:7860"),
+    ("192.0.2.10", "https://proxy.example/ps5/", "https://proxy.example/ps5"),
+])
+def test_ps5sd_base_url(host, base, expected, monkeypatch):
+    client = PS5SDClient(host, "secret", base)
+    assert client.base_url == expected
+    assert client.ready_url == expected + "/ps5sd/v1/auth"
+    def urlopen(request, timeout):
+        assert request.full_url == expected + MODELS_PATH
+        assert request.get_header("Authorization") == "Bearer secret"
+        return io.BytesIO(b'{"models": []}')
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    assert client.library().authorized
+
+
+@pytest.mark.parametrize("url", ["ftp://host", "https://user:pass@host", "http://host/?x=1", "http://host/#x", "http://host:99999"])
+def test_ps5sd_base_url_rejects_invalid_urls(url):
+    with pytest.raises(ValueError):
+        PS5SDClient("192.0.2.10", base_url=url)

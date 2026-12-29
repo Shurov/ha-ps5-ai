@@ -52,6 +52,7 @@ The upstream integration and this fork both use the same `ps5_launcher` domain. 
 | PS5LM title ID | `PPSA99575` (`PPSA99581` for PS5LM Plus) |
 | PS5LM API URL | `http://<host>:8081` |
 | PS5LM API key | Empty; supply the key if authentication is enabled in PS5LM |
+| PS5SD API URL | Empty; defaults to `http://<host>:7860`, or set a certificate-verified HTTPS proxy URL (including any path prefix) |
 | PS5SD API key | Empty; supply a key if authentication is enabled in PS5SD |
 | websrv port | `8080` |
 | ps5-exporter port | `9100` |
@@ -117,7 +118,7 @@ The integration registers these actions under `ps5_launcher`. If more than one P
 | `ps5_launcher.start_app` | Wake, sign in and launch. Optional `title_id` (defaults to configured PS5LM), `ready_url` (see below), `wait` (defaults to false). |
 | `ps5_launcher.stop_app` | Legacy action for stopping PS5LM. Use the App selector's `Off` option for the detected active AI app. |
 
-When `start_app` is called with `wait: true`, it waits for the launch sequence and the readiness URL (or RPC endpoint for a PS5LM fleet worker). PS5LM normally uses its `/health` route. PS5SD defaults to port 7860's public `/ps5sd/v1/auth` route, as described above; use the Active model ready sensor to check the model afterward. A custom readiness URL overrides the default. Set `wait_for: model` to require an authenticated, loaded PS5SD model; standby, authentication and load errors are reported. PS5LM fleet workers have no local model and cannot satisfy model readiness. An explicit readiness URL is still checked before model readiness.
+When `start_app` is called with `wait: true`, it waits for the launch sequence and the readiness URL (or RPC endpoint for a PS5LM fleet worker). PS5LM normally uses its `/health` route. PS5SD defaults to its configured API URL's public `/ps5sd/v1/auth` route, as described above; use the Active model ready sensor to check the model afterward. A custom readiness URL overrides the default. Set `wait_for: model` to require an authenticated, loaded PS5SD model; standby, authentication and load errors are reported. PS5LM fleet workers have no local model and cannot satisfy model readiness. An explicit readiness URL is still checked before model readiness.
 
 ### Ready on demand
 

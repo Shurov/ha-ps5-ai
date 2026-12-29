@@ -26,6 +26,7 @@ from .const import (
     CONF_MORNING,
     CONF_PS5LM_API_KEY,
     CONF_PS5SD_API_KEY,
+    CONF_PS5SD_API_URL,
     CONF_READY_URL,
     CONF_REGIST_KEY,
     CONF_SCAN_INTERVAL,
@@ -44,6 +45,7 @@ from .const import (
     MIN_SCAN_INTERVAL,
 )
 from .ps5client import discover, parse_credentials
+from .ps5sd import validate_base_url
 
 _PORT = NumberSelector(NumberSelectorConfig(min=1, max=65535, step=1, mode=NumberSelectorMode.BOX))
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
@@ -56,6 +58,7 @@ def _settings_schema(d: dict[str, Any]) -> dict:
         vol.Required(CONF_TITLE_ID, default=d.get(CONF_TITLE_ID, DEFAULT_TITLE_ID)): str,
         vol.Required(CONF_API_URL, default=d[CONF_API_URL]): _URL,
         vol.Optional(CONF_PS5LM_API_KEY, description={"suggested_value": d.get(CONF_PS5LM_API_KEY, "")}): _SECRET,
+        vol.Optional(CONF_PS5SD_API_URL, description={"suggested_value": d.get(CONF_PS5SD_API_URL, "")}): _URL,
         vol.Optional(CONF_PS5SD_API_KEY, default=d.get(CONF_PS5SD_API_KEY, "")): _SECRET,
         vol.Required(CONF_WEB_PORT, default=int(d.get(CONF_WEB_PORT, DEFAULT_WEB_PORT))): _PORT,
         vol.Required(CONF_EXPORTER_PORT, default=int(d.get(CONF_EXPORTER_PORT, DEFAULT_EXPORTER_PORT))): _PORT,
@@ -77,6 +80,7 @@ def _clean(user_input: dict[str, Any]) -> dict[str, Any]:
         if key in out:
             out[key] = int(out[key])
     out[CONF_API_URL] = out[CONF_API_URL].strip().rstrip("/")
+    out[CONF_PS5SD_API_URL] = validate_base_url(out.get(CONF_PS5SD_API_URL) or "")
     if CONF_PS5SD_API_KEY in out:
         out[CONF_PS5SD_API_KEY] = out[CONF_PS5SD_API_KEY].strip()
     out[CONF_PS5LM_API_KEY] = (out.get(CONF_PS5LM_API_KEY) or "").strip()
@@ -112,10 +116,17 @@ class PS5ConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Step 2: PS5LM and metrics settings, prefilled with the defaults for this host."""
-        if user_input is not None:
-            return self.async_create_entry(title=f"{DISPLAY_NAME} ({self._base[CONF_HOST]})", data={**self._base, **_clean(user_input)})
+        errors = {}
         defaults = {CONF_API_URL: api_url_for(self._base)}
-        return self.async_show_form(step_id="settings", data_schema=vol.Schema(_settings_schema(defaults)))
+        if user_input is not None:
+            try:
+                cleaned = _clean(user_input)
+            except ValueError:
+                errors["base"] = "invalid_ps5sd_url"
+                defaults.update(user_input)
+            else:
+                return self.async_create_entry(title=f"{DISPLAY_NAME} ({self._base[CONF_HOST]})", data={**self._base, **cleaned})
+        return self.async_show_form(step_id="settings", data_schema=vol.Schema(_settings_schema(defaults)), errors=errors)
 
     @staticmethod
     def async_get_options_flow(config_entry: PS5ConfigEntry) -> OptionsFlow:
@@ -135,8 +146,11 @@ class PS5OptionsFlow(OptionsFlow):
             except ValueError:
                 errors["base"] = "invalid_credentials"
             else:
-                return self.async_create_entry(data=_clean(user_input))
-            current = {**current, CONF_PS5LM_API_KEY: "", **user_input}
+                try:
+                    return self.async_create_entry(data=_clean(user_input))
+                except ValueError:
+                    errors["base"] = "invalid_ps5sd_url"
+            current = {**current, CONF_PS5LM_API_KEY: "", CONF_PS5SD_API_URL: "", **user_input}
         schema = vol.Schema(
             {
                 **_settings_schema(current),

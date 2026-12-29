@@ -17,6 +17,7 @@
           "title_id": "PS5LM title ID (PPSA99575 official, PPSA99581 Plus)",
           "api_url": "PS5LM API URL (health, metrics and model info are read from here)",
           "ps5lm_api_key": "PS5LM API key (optional)",
+          "ps5sd_api_url": "PS5SD API URL (optional)",
           "ps5sd_api_key": "PS5SD API key (optional)",
           "web_port": "websrv port (launching PS5LM)",
           "exporter_port": "ps5-exporter port (console metrics)",
@@ -29,6 +30,7 @@
     },
     "error": {
       "cannot_connect": "The console did not answer on the discovery port. It must be in rest mode or on.",
+      "invalid_ps5sd_url": "Enter an HTTP or HTTPS PS5SD URL without credentials, query, or fragment.",
       "invalid_credentials": "The regist key must be hex (up to 16 characters) and the morning key 32 hex characters."
     },
     "abort": {
@@ -44,6 +46,7 @@
           "title_id": "PS5LM title ID (PPSA99575 official, PPSA99581 Plus)",
           "api_url": "PS5LM API URL (health, metrics and model info are read from here)",
           "ps5lm_api_key": "PS5LM API key (optional)",
+          "ps5sd_api_url": "PS5SD API URL (optional)",
           "ps5sd_api_key": "PS5SD API key (optional)",
           "web_port": "websrv port (launching PS5LM)",
           "exporter_port": "ps5-exporter port (console metrics)",
@@ -57,6 +60,7 @@
       }
     },
     "error": {
+      "invalid_ps5sd_url": "Enter an HTTP or HTTPS PS5SD URL without credentials, query, or fragment.",
       "invalid_credentials": "The regist key must be hex (up to 16 characters) and the morning key 32 hex characters."
     }
   }

@@ -129,3 +129,17 @@ async def test_saved_ps5lm_api_key_can_be_cleared():
         assert {**entry.data, **saved["data"]}[CONF_PS5LM_API_KEY] == ""
         bad = await flow.async_step_init({**cleared, CONF_REGIST_KEY: "x"})
         assert suggested(bad, CONF_PS5LM_API_KEY) == ""
+
+async def test_ps5sd_url_options_validation_and_clear():
+    from custom_components.ps5_launcher.const import CONF_PS5SD_API_URL
+    entry = SimpleNamespace(data={CONF_HOST: "192.0.2.10", CONF_REGIST_KEY: REGIST_KEY, CONF_MORNING: MORNING,
+                                  CONF_PS5SD_API_URL: "https://proxy.example/old"}, options={})
+    flow = PS5OptionsFlow()
+    with patch.object(PS5OptionsFlow, "config_entry", new_callable=PropertyMock, return_value=entry):
+        data = {**SETTINGS, CONF_REGIST_KEY: REGIST_KEY, CONF_MORNING: MORNING}
+        saved = await flow.async_step_init({**data, CONF_PS5SD_API_URL: "https://proxy.example/new/"})
+        assert saved["data"][CONF_PS5SD_API_URL] == "https://proxy.example/new"
+        cleared = await flow.async_step_init(data)
+        assert cleared["data"][CONF_PS5SD_API_URL] == ""
+        bad = await flow.async_step_init({**data, CONF_PS5SD_API_URL: "https://user:pass@proxy.example/"})
+        assert bad["errors"]["base"] == "invalid_ps5sd_url"

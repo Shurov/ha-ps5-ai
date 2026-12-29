@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -38,10 +39,25 @@ class PS5SDLibrary:
         return next((label for label, value in self.models.items() if value == model_id), model_id)
 
 
+def validate_base_url(url: str) -> str:
+    """Normalize an HTTP(S) base URL without credentials, query, or fragment."""
+    url = url.strip().rstrip("/")
+    if not url:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.query or parsed.fragment or parsed.port == 0):
+            raise ValueError
+    except ValueError as err:
+        raise ValueError("Invalid PS5SD API URL") from err
+    return url
+
+
 class PS5SDClient:
-    def __init__(self, host: str, api_key: str = "") -> None:
+    def __init__(self, host: str, api_key: str = "", base_url: str = "") -> None:
         authority = f"[{host}]" if ":" in host and not host.startswith("[") else host
-        self.base_url = f"http://{authority}:7860"
+        self.base_url = validate_base_url(base_url) or f"http://{authority}:7860"
         self.ready_url = f"{self.base_url}/ps5sd/v1/auth"
         self.api_key = api_key.replace(" ", "").replace("-", "")
         self._auth_retry_at = 0.0
@@ -50,12 +66,12 @@ class PS5SDClient:
     def _request(self, path: str, data: dict | None = None, *, authenticated: bool = True) -> dict:
         headers = {"Accept": "application/json"}
         body = None
-        if authenticated and self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
         if data is not None:
             headers["Content-Type"] = "application/json"
             body = json.dumps(data).encode()
         request = urllib.request.Request(self.base_url + path, data=body, headers=headers)
+        if authenticated and self.api_key:
+            request.add_unredirected_header("Authorization", f"Bearer {self.api_key}")
         with urllib.request.urlopen(request, timeout=3) as response:  # noqa: S310 (configured console)
             return json.load(response)
 

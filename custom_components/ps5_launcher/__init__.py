@@ -31,6 +31,7 @@ from .const import (
     CONF_MORNING,
     CONF_PS5LM_API_KEY,
     CONF_PS5SD_API_KEY,
+    CONF_PS5SD_API_URL,
     CONF_READY_URL,
     CONF_REGIST_KEY,
     CONF_SCAN_INTERVAL,
@@ -116,11 +117,11 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
     config_entry: ConfigEntry
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: PS5Client, scan_interval: int = DEFAULT_SCAN_INTERVAL,
-                 console_interval: int = DEFAULT_CONSOLE_INTERVAL, ps5sd_key: str = "") -> None:
+                 console_interval: int = DEFAULT_CONSOLE_INTERVAL, ps5sd_key: str = "", ps5sd_url: str = "") -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=f"PS5 {entry.data[CONF_HOST]}",
                          update_interval=timedelta(seconds=max(MIN_SCAN_INTERVAL, scan_interval)))
         self.client = client
-        self.ps5sd = PS5SDClient(client.host, ps5sd_key)
+        self.ps5sd = PS5SDClient(client.host, ps5sd_key, ps5sd_url)
         self.launching_ps5sd = False
         self.console_interval = console_interval
         self._console_at: float | None = None
@@ -603,7 +604,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PS5ConfigEntry) -> bool:
     )
     coordinator = PS5Coordinator(hass, entry, client, int(options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
                                  int(options.get(CONF_CONSOLE_INTERVAL, DEFAULT_CONSOLE_INTERVAL)),
-                                 options.get(CONF_PS5SD_API_KEY, ""))
+                                 options.get(CONF_PS5SD_API_KEY, ""), options.get(CONF_PS5SD_API_URL, ""))
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = PS5Data(coordinator)
     entry.async_on_unload(entry.add_update_listener(_options_updated))
