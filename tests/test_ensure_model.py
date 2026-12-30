@@ -55,6 +55,87 @@ def image_state(loaded="image-id", busy=False):
             "active_app": ActiveApp("PS5SD", "image", library.loaded_label, True), "ps5sd": library}
 
 
+async def test_work_runs_before_console_lock_is_released(console):
+    console._async_update_data.return_value = image_state()
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def work(cancel):
+        assert console.op_lock.locked()
+        entered.set()
+        await finish.wait()
+        return "completed"
+
+    task = asyncio.create_task(ensure_model(console, "PS5SD", "image-id", "wait", 10, work=work))
+    await entered.wait()
+    other = await ensure_model(console, "PS5SD", "other", "reject", 10)
+    assert other["status"] == "failed"
+    finish.set()
+    result = await task
+    assert result["ready"] and result["value"] == "completed"
+    assert not console.op_lock.locked()
+
+
+async def test_work_cancellation_retains_lock_until_unwound(console):
+    console._async_update_data.return_value = image_state()
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def work(cancel):
+        entered.set()
+        await finish.wait()
+        assert cancel.is_set()
+
+    task = asyncio.create_task(ensure_model(console, "PS5SD", "image-id", "wait", 10, work=work))
+    await entered.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert console.cancel_ensure.is_set() and console.op_lock.locked()
+    task.cancel()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not console.op_lock.locked()
+
+
+async def test_work_failure_does_not_report_ready(console):
+    console._async_update_data.return_value = image_state()
+
+    async def work(cancel):
+        raise RuntimeError("sensitive backend details")
+
+    result = await ensure_model(console, "PS5SD", "image-id", "wait", 10, work=work)
+    assert not result["ready"] and result["status"] == "failed"
+    assert "sensitive" not in result["error"]
+    assert not console.op_lock.locked()
+
+
+async def test_work_timeout_waits_for_cleanup_before_unlocking(console):
+    console._async_update_data.return_value = image_state()
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def work(cancel):
+        entered.set()
+        await finish.wait()
+        assert cancel.is_set()
+
+    task = asyncio.create_task(ensure_model(console, "PS5SD", "image-id", "wait", 0.02, work=work))
+    await entered.wait()
+    await asyncio.sleep(0.05)
+    assert console.op_lock.locked() and console.cancel_ensure.is_set()
+    finish.set()
+    result = await task
+    assert result["status"] == "timeout" and not result["ready"]
+    assert not console.op_lock.locked()
+
+
+async def test_work_is_not_run_if_preparation_fails(console):
+    console._async_update_data.return_value = image_state(busy=True)
+    work = AsyncMock()
+    result = await ensure_model(console, "PS5SD", "other", "reject", 10, work=work)
+    assert result["status"] == "failed"
+    work.assert_not_awaited()
+
+
 @pytest.mark.parametrize("app,model,state", [
     ("PS5LM", "text-model", text_state()),
     ("PS5SD", "image-id", image_state()),
