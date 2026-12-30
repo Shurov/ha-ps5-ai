@@ -167,12 +167,39 @@ jobs:
           git clone -q --branch tested-candidate candidate.bundle candidate
           cd candidate
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          python -m pip install -r requirements_test.txt "$HA_REQUIREMENT"
+          bash scripts/ci_run.sh 'Candidate dependency installation' python -m pip install -r requirements_test.txt "$HA_REQUIREMENT"
           python -m pip show homeassistant
-          python -m pytest -ra --tb=short
+          bash scripts/ci_run.sh 'Candidate unit tests' python -m pytest -ra --tb=short
       - name: Report test failure
         if: failure()
         run: echo 'The candidate was not published. See the failed step for dependency errors or failing test names.' >> "$GITHUB_STEP_SUMMARY"
+
+  lifecycle:
+    name: Test candidate lifecycle (HA 2026.10.4)
+    needs: prepare
+    if: needs.prepare.outputs.test == 'true'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ps5lm-candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Verify the exact candidate
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+        run: |
+          git clone -q --branch tested-candidate candidate.bundle candidate
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
+      - name: Install lifecycle test dependencies
+        working-directory: candidate
+        run: bash scripts/ci_run.sh 'Candidate lifecycle dependency installation' python -m pip install pytest-homeassistant-custom-component==0.13.375
+      - name: Run candidate lifecycle tests
+        working-directory: candidate
+        run: bash scripts/ci_run.sh 'Candidate lifecycle tests' python -m pytest lifecycle_tests/ -v --tb=short
 
   validate_candidate:
     needs: prepare
@@ -217,8 +244,8 @@ jobs:
           comment: 'false'
 
   publish:
-    needs: [prepare, test, validate_candidate, validate_hacs]
-    if: needs.prepare.outputs.publish == 'true' && needs.test.result == 'success' && needs.validate_candidate.result == 'success' && needs.validate_hacs.result == 'success'
+    needs: [prepare, test, lifecycle, validate_candidate, validate_hacs]
+    if: needs.prepare.outputs.publish == 'true' && needs.test.result == 'success' && needs.lifecycle.result == 'success' && needs.validate_candidate.result == 'success' && needs.validate_hacs.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
