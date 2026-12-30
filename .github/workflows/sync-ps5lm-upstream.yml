@@ -265,12 +265,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ps5lm-candidate
-      - name: Push the tested merge
+      - name: Open a pull request for the tested candidate
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS: ${{ needs.prepare.outputs.previous }}
@@ -290,7 +291,11 @@ jobs:
             echo 'Fork branch moved while tests ran. The candidate was not published.' | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          # A conflicting existing tag must stop the release before changing main.
+          if [[ "$tip" == "$PREVIOUS" ]]; then
+            echo 'The candidate is already on main. If its release is missing, create the tag and release manually after verifying main.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A conflicting existing tag must stop the proposed release.
           tag="refs/tags/v$VERSION"
           existing=$(git ls-remote "$url" "$tag" "$tag^{}")
           tag_tip=$(awk '$2 ~ /\^\{\}$/ {print $1; peeled=1} $2 !~ /\^\{\}$/ {direct=$1} END {if (!peeled && direct) print direct}' <<< "$existing")
@@ -300,21 +305,13 @@ jobs:
           fi
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
-          # Publish the tested branch and a new lightweight tag together. The branch
-          # lease enforces the previously tested base, and the ancestor check above
-          # guarantees this cannot turn into a history rewrite.
-          refs=("refs/heads/tested-candidate:$ref")
-          if [[ -z "$existing" ]]; then
-            refs+=("$tip:$tag")
-          fi
+          branch="automation/upstream-${VERSION}-${tip:0:12}"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-            push --atomic --force-with-lease="$ref:$PREVIOUS" "$url" "${refs[@]}"
-          test "$(git ls-remote --exit-code "$url" "$ref" | cut -f1)" = "$tip"
-          existing=$(git ls-remote --exit-code "$url" "$tag" "$tag^{}")
-          tag_tip=$(awk '$2 ~ /\^\{\}$/ {print $1; peeled=1} $2 !~ /\^\{\}$/ {direct=$1} END {if (!peeled && direct) print direct}' <<< "$existing")
-          test "$tag_tip" = "$tip"
-          if ! gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "v$VERSION" --notes "Tested PS5 AI release based on upstream $UPSTREAM."
+            push "$url" "refs/heads/tested-candidate:refs/heads/$branch"
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base "$FORK_BRANCH" --state open --json url --jq '.[0].url // empty')
+          if [[ -z "$pr" ]]; then
+            pr=$(gh pr create --repo "$GITHUB_REPOSITORY" --head "$branch" --base "$FORK_BRANCH" \
+              --title "Sync upstream and release v$VERSION" \
+              --body "Candidate $tip passed release validation. Approve the workflow runs, review and merge this PR. Then create tag v$VERSION and the GitHub release manually at the reviewed merge commit.")
           fi
-          printf 'Published release v%s.\n' "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Review and approve workflow runs: %s\n\nAfter merging, create tag v%s and its release manually at the reviewed merge commit.\n' "$pr" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
