@@ -54,6 +54,7 @@ The upstream integration and this fork both use the same `ps5_launcher` domain. 
 | PS5LM API key | Empty; supply the key if authentication is enabled in PS5LM |
 | PS5SD API URL | Empty; defaults to `http://<host>:7860`, or set a certificate-verified HTTPS proxy URL (including any path prefix) |
 | PS5SD API key | Empty; supply a key if authentication is enabled in PS5SD |
+| PS5SD progress and job events | Off; enable the optional event stream on supported PS5SD versions |
 | websrv port | `8080` |
 | ps5-exporter port | `9100` |
 | Update interval | `30 s` |
@@ -76,6 +77,10 @@ PS5LM's `/health` endpoint indicates model readiness. Selecting a model writes i
 The [PS5SD web UI and API](https://github.com/Darkatek7/PS5SD/blob/main/docs/API.md) use port 7860. Select **PS5SD** with the App entity; the Model selector then lists loadable installed checkpoints and complete presets. Incomplete presets, component files and unsupported formats are normally excluded. A PS5SD model switch uses its own API and waits for confirmation that the requested model loaded rather than restarting the title through websrv.
 
 If PS5SD requires authentication, configure the API key in the integration options. A rejected or rate-limited key pauses authenticated library polling while HA continues checking the public auth endpoint. Check **Status** for errors. Launching PS5SD waits for its public `/ps5sd/v1/auth` endpoint to answer; that only confirms the service is responding, not that a model is loaded or the key was accepted. Wait for **Active model ready** before making inference requests.
+
+Enable **PS5SD progress and job events** in the integration settings to use the event stream (PS5SD 0.9.15 or newer). The **PS5SD phase progress** sensor shows the current phase's percentage, with `step`, `steps`, `kind`, optional `job_id`, and optional `phase_eta_seconds` attributes. Loading, sampling, decoding and upscaling can each start a new phase, so the percentage can go backwards and the ETA is only for the current phase. Synchronous requests can have no job ID and emit no completion event; old progress expires after 45 seconds without an update. A long step can therefore temporarily make the sensor unavailable.
+
+The `ps5_launcher_ps5sd_job` Home Assistant event contains `config_entry_id`, `job_id`, `kind` and `status` (`completed`, `failed`, or `cancelled`). It omits prompts, images, filenames and error messages. It is emitted only for identified job events received while connected; the stream has no replay cursor, so events during disconnects can be missed. Repeated job IDs are suppressed in memory across reconnects, up to 1,024 jobs; restarting the integration clears that history. Periodic polling continues to reconcile current workload state, but cannot recreate missed completion events. Unsupported streams leave the sensor unavailable and do not interrupt polling. The stream closes on rest, stopping, title changes or integration unload; external title changes are detected on the next poll.
 
 For automations, the Model select entity exposes `model_id` for the currently loaded model and `model_ids`, a mapping of dropdown labels to qualified IDs. Use the `ps5_launcher.select_model_id` action with the Model select entity as its target and a `model_id` from that mapping, such as `ps5sd:flux`. The active backend must match and the model must still be loadable. PS5SD IDs survive display-name changes; PS5LM IDs use the model filename without `.gguf`, so renaming that file changes its ID. A loaded PS5SD model missing from the library still reports its ID but cannot be selected until it is loadable again.
 

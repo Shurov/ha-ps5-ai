@@ -33,6 +33,8 @@ METRICS: tuple[PS5MetricDescription, ...] = (
                          state_class=SensorStateClass.MEASUREMENT),
     PS5MetricDescription(key="active_job_count", name="Active job count", icon="mdi:progress-clock",
                          state_class=SensorStateClass.MEASUREMENT),
+    PS5MetricDescription(key="ps5sd_phase_progress", name="PS5SD phase progress", icon="mdi:progress-clock",
+                         native_unit_of_measurement=PERCENTAGE, state_class=SensorStateClass.MEASUREMENT),
     # --- PS5LM (llama.cpp /metrics and /props) ---
     PS5MetricDescription(key="context_size", name="Context size", icon="mdi:text-box-outline", native_unit_of_measurement="tokens",
                          entity_category=EntityCategory.DIAGNOSTIC),
@@ -128,3 +130,9 @@ class PS5MetricSensor(PS5Entity, SensorEntity):
     @property
     def native_value(self):
         return ((self.coordinator.data or {}).get("metrics") or {}).get(self.entity_description.key)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        if self.entity_description.key != "ps5sd_phase_progress":
+            return {}
+        return dict(self.coordinator.ps5sd_events.fresh_progress() or {})

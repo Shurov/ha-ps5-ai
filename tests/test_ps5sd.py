@@ -229,6 +229,7 @@ async def test_stop_cancels_long_switch_and_next_operation_succeeds():
     coordinator.cancel_model_switch = threading.Event()
     coordinator.pending = None
     coordinator.async_request_refresh = AsyncMock()
+    coordinator.ps5sd_events.stop = AsyncMock()
     coordinator._operation = PS5Coordinator._operation.__get__(coordinator)
     coordinator._cancel_pending_start = PS5Coordinator._cancel_pending_start.__get__(coordinator)
     coordinator.ps5sd.ready_url = "http://example.test"
@@ -317,6 +318,42 @@ async def test_coordinator_prefers_ps5sd_to_a_stale_ps5lm_sandbox():
     assert result["app_running"] is False
     assert result["app_ready"] is None
     client.fleet_worker.assert_not_called()
+
+
+async def test_stream_activity_gates_exporter_and_title_change_closes_stream():
+    async def execute(func, *args):
+        return func(*args)
+
+    client = MagicMock()
+    client.state.return_value = "ready"
+    client.console_metrics = True
+    client.fetch_metrics.return_value = {}
+    image = MagicMock()
+    image.library.return_value = PS5SDLibrary({"FLUX": "flux"}, "flux")
+    image.job_counts.return_value = (0, 0)
+    image.activity.return_value = (False, {})
+    stream = MagicMock()
+    stream.fresh_progress.return_value = {"step": 1, "steps": 4}
+    stream.jobs = None
+    stream.task = object()
+    stream.stop = AsyncMock()
+    coordinator = SimpleNamespace(
+        hass=SimpleNamespace(async_add_executor_job=execute), client=client, ps5sd=image,
+        ps5sd_events=stream, _events_enabled=True, unloading=False,
+        _app_state=AsyncMock(return_value=(True, False)), data=None,
+        _console_last={}, _console_at=None, console_interval=120, _model_last={},
+        pending=None, switching_to=None, launching_ps5sd=False,
+    )
+    coordinator.data = await PS5Coordinator._async_update_data(coordinator)
+    assert coordinator.data["busy"] is True
+    assert coordinator.data["metrics"]["ps5sd_phase_progress"] == 25
+    client.fetch_metrics.assert_called_once_with(True, False, False)
+    stream.start.assert_called_once()
+    image.library.return_value = None
+    client.app_running.return_value = True
+    client.is_ready.return_value = True
+    await PS5Coordinator._async_update_data(coordinator)
+    stream.stop.assert_awaited_once()
 
 
 async def test_identity_survives_timeouts_only_as_stale_and_recovers():

@@ -67,6 +67,7 @@ def _settings_schema(d: dict[str, Any]) -> dict:
         ),
         vol.Required(CONF_LLM_METRICS, default=bool(d.get(CONF_LLM_METRICS, DEFAULT_LLM_METRICS))): bool,
         vol.Required(CONF_CONSOLE_METRICS, default=bool(d.get(CONF_CONSOLE_METRICS, DEFAULT_CONSOLE_METRICS))): bool,
+        vol.Required("ps5sd_events", default=bool(d.get("ps5sd_events", False))): bool,
         vol.Required(CONF_CONSOLE_INTERVAL, default=int(d.get(CONF_CONSOLE_INTERVAL, DEFAULT_CONSOLE_INTERVAL))): NumberSelector(
             NumberSelectorConfig(min=MIN_CONSOLE_INTERVAL, max=3600, step=30, unit_of_measurement="s", mode=NumberSelectorMode.BOX)
         ),

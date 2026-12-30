@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import intent
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
@@ -56,6 +57,7 @@ from .backends import ActiveApp, PS5LMBackend, PS5SDBackend
 from .metrics import model_metrics_to_show
 from .ps5client import PS5Client, PS5Error, PS5Interrupted, should_scrape_console
 from .ps5sd import PS5SDClient, PS5SDLibrary
+from .ps5sd_events import PS5SDEvents
 
 CONSOLE_KEYS = (
     "cpu_temp", "soc_temp_max", "fan_pct", "uptime_s", "app_memory",
@@ -150,6 +152,11 @@ class PS5Coordinator(DataUpdateCoordinator[ObservedSnapshot]):
                          update_interval=timedelta(seconds=max(MIN_SCAN_INTERVAL, scan_interval)))
         self.client = client
         self.ps5sd = PS5SDClient(client.host, ps5sd_key, ps5sd_url)
+        self.ps5sd_events = PS5SDEvents(
+            async_get_clientsession(hass), self.ps5sd.base_url, self.ps5sd.api_key,
+            self._stream_changed, self._stream_completed,
+        )
+        self._events_enabled = bool({**entry.data, **entry.options}.get("ps5sd_events", False))
         self.launching_ps5sd = False
         self.console_interval = console_interval
         self._console_at: float | None = None
@@ -168,6 +175,31 @@ class PS5Coordinator(DataUpdateCoordinator[ObservedSnapshot]):
         self.last_operation: OperationOutcome | None = None
         self.failure: tuple[str, float] | None = None  # (reason, when) of the last failed operation, shown in Status for a while
         self._failure_operation: str | None = None
+
+    def _stream_changed(self) -> None:
+        """Publish stream observations through the coordinator's existing snapshot."""
+        if not self.data:
+            return
+        data = dict(self.data)
+        metrics = dict(data.get("metrics") or {})
+        progress = self.ps5sd_events.fresh_progress()
+        if progress is None:
+            metrics.pop("ps5sd_phase_progress", None)
+        else:
+            metrics["ps5sd_phase_progress"] = round(100 * progress["step"] / progress["steps"], 1)
+            # A progress event is positive workload evidence, even for synchronous jobs.
+            data["busy"] = True
+        if self.ps5sd_events.jobs and any(self.ps5sd_events.jobs):
+            data["busy"] = True
+        data["metrics"] = metrics
+        # Do not reset the coordinator's polling timer: it reconciles missed events.
+        self.data = data
+        self.async_update_listeners()
+
+    def _stream_completed(self, event: dict) -> None:
+        self.hass.bus.async_fire(f"{DOMAIN}_ps5sd_job", {
+            "config_entry_id": self.config_entry.entry_id, **event,
+        })
 
     async def _app_state(self) -> tuple[bool | None, bool | None]:
         """Probe the sandbox and readiness without exporter reads during polling."""
@@ -232,6 +264,10 @@ class PS5Coordinator(DataUpdateCoordinator[ObservedSnapshot]):
             busy, active_count = workload.busy, workload.active_count
         elif identity == "absent" and state == "ready":
             busy = False
+        stream = getattr(self, "ps5sd_events", None)
+        if (ps5sd is not None and ps5sd.authorized and stream is not None
+                and (stream.fresh_progress() is not None or (stream.jobs and any(stream.jobs)))):
+            busy = True
         scrape = (state == "ready" and self.client.console_metrics and busy is False
                   and should_scrape_console(time.monotonic(), self._console_at, self.console_interval, False))
         if state != "ready" or not self.client.console_metrics:
@@ -278,6 +314,18 @@ class PS5Coordinator(DataUpdateCoordinator[ObservedSnapshot]):
         last_confirmed = active.name if active else previous.get("last_confirmed_app")
         if identity == "absent":
             last_confirmed = None
+        stream_active = (getattr(self, "_events_enabled", False) and not self.unloading and not self.pending
+                         and state == "ready" and ps5sd is not None and ps5sd.authorized)
+        if stream_active:
+            self.ps5sd_events.start()
+            progress = self.ps5sd_events.fresh_progress()
+            if progress is not None:
+                metrics["ps5sd_phase_progress"] = round(100 * progress["step"] / progress["steps"], 1)
+                busy = True
+            if self.ps5sd_events.jobs and any(self.ps5sd_events.jobs):
+                busy = True
+        elif stream is not None and (stream.task is not None or stream.unsupported):
+            await stream.stop()
         return {"console": state or "off", "console_reachable": True if state in ("ready", "standby") else None,
                 "app_running": running, "app_ready": ready, "worker": worker,
                 "metrics": metrics, "ps5sd": ps5sd, "active_app": active, "app_identity": identity,
@@ -366,6 +414,8 @@ class PS5Coordinator(DataUpdateCoordinator[ObservedSnapshot]):
             self.failure = None
             self._failure_operation = None
             self.pending, self.step = name, first_step
+            if name in ("app_on", "app_off", "console_off") and getattr(self, "ps5sd_events", None):
+                await self.ps5sd_events.stop()
             self.async_update_listeners()
             outcome, error = "success", None
             try:
@@ -652,6 +702,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: PS5ConfigEntry) -> bool
     coordinator.unloading = True
     unloaded = False
     try:
+        await coordinator.ps5sd_events.stop()
         await coordinator._cancel_pending_start()
         unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
         return unloaded
