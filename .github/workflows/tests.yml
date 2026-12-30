@@ -43,6 +43,17 @@ jobs:
         run: |
           bash scripts/ci_run.sh 'Unit tests' python -m pytest tests/ -v --tb=short --cov=custom_components/ps5_launcher --cov-report=xml --cov-report=term
 
+      - name: Save test logs and coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-ha-${{ matrix.ha }}
+          path: |
+            ${{ runner.temp }}/ci-logs/
+            coverage.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload coverage to Codecov
         if: matrix.ha == 'latest'
         uses: codecov/codecov-action@v4
@@ -66,3 +77,11 @@ jobs:
         run: bash scripts/ci_run.sh 'Lifecycle dependency installation' python -m pip install pytest-homeassistant-custom-component==0.13.375
       - name: Run lifecycle tests
         run: bash scripts/ci_run.sh 'Lifecycle tests' python -m pytest lifecycle_tests/ -v --tb=short
+      - name: Save lifecycle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lifecycle-results
+          path: ${{ runner.temp }}/ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7

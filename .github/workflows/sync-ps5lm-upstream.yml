@@ -173,6 +173,14 @@ jobs:
       - name: Report test failure
         if: failure()
         run: echo 'The candidate was not published. See the failed step for dependency errors or failing test names.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Save candidate test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-test-results-ha-${{ matrix.ha }}
+          path: ${{ runner.temp }}/ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7
 
   lifecycle:
     name: Test candidate lifecycle (HA 2026.10.4)
@@ -200,6 +208,14 @@ jobs:
       - name: Run candidate lifecycle tests
         working-directory: candidate
         run: bash scripts/ci_run.sh 'Candidate lifecycle tests' python -m pytest lifecycle_tests/ -v --tb=short
+      - name: Save candidate lifecycle logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-lifecycle-results
+          path: ${{ runner.temp }}/ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7
 
   validate_candidate:
     needs: prepare
